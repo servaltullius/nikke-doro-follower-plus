@@ -1,0 +1,18 @@
+* text=auto
+
+*.md text eol=lf
+*.py text eol=lf
+*.psc text eol=lf
+*.json text eol=lf
+VERSION text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+*.esp binary
+*.pex binary
+*.nif binary
+*.dds binary
+*.wav binary
+*.seq binary
+*.bak binary
+*.zip binary
