@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Build and verify the versioned MO2 runtime archive."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import sys
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MOD_ROOT = ROOT / "[NoDelete] [001-020]Nikke Doro Follower Plus"
+VERSION_FILE = ROOT / "VERSION"
+ESP_BUILDER = ROOT / "rebuild_doro_esp.py"
+ESP_PATH = MOD_ROOT / "AE_StellarBlade_Doro.esp"
+ESP_BACKUP_PATH = MOD_ROOT / "AE_StellarBlade_Doro.esp.bak"
+SOURCE_DIR = MOD_ROOT / "scripts" / "Source"
+INSTALLED_SCRIPT_DIR = MOD_ROOT / "scripts"
+PAPYRUS_BUILD_ROOT = ROOT / ".wine-papyrus" / "drive_c" / "PapyrusBuild"
+STAGED_SOURCE_DIR = PAPYRUS_BUILD_ROOT / "src"
+COMPILED_SCRIPT_DIR = PAPYRUS_BUILD_ROOT / "out"
+
+PAPYRUS_STEMS = (
+    "DoroAutoTeleport",
+    "DoroCommandDismiss",
+    "DoroCommandFollow",
+    "DoroCommandWait",
+    "DoroFollowerController",
+    "DoroHealer",
+    "DoroOpenActorInventory",
+    "DoroOpenInventory",
+    "DoroStorageKeeper",
+)
+
+UTF8_BOM = b"\xef\xbb\xbf"
+
+PACKAGE_ENTRIES = (
+    "AE_StellarBlade_Doro.esp",
+    "scripts/DoroAutoTeleport.pex",
+    "scripts/DoroCommandDismiss.pex",
+    "scripts/DoroCommandFollow.pex",
+    "scripts/DoroCommandWait.pex",
+    "scripts/DoroFollowerController.pex",
+    "scripts/DoroHealer.pex",
+    "scripts/DoroOpenActorInventory.pex",
+    "scripts/DoroOpenInventory.pex",
+    "scripts/DoroStorageKeeper.pex",
+    "Meshes/SB_Doro/Doro_HeadACC.nif",
+    "Meshes/SB_Doro/GND.nif",
+    "Meshes/SB_Doro/EMBody.nif",
+    "Meshes/SB_Doro/DoroHead.nif",
+    "Seq/AE_StellarBlade_Doro.seq",
+    "Sound/FX/DORO_V001_LP.wav",
+    "Sound/FX/DORO_V002_LP.wav",
+    "Textures/SB_Doro/CH_NPC_Dororog_A.dds",
+)
+
+
+def hash_stream(stream) -> str:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest().upper()
+
+
+def file_hash(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hash_stream(stream)
+
+
+def read_version() -> str:
+    version = VERSION_FILE.read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError(f"VERSION is not a three-part semantic version: {version!r}")
+    return version
+
+
+def require_exact_names(
+    directory: Path,
+    pattern: str,
+    expected_names: set[str],
+    label: str,
+) -> None:
+    if not directory.is_dir():
+        raise FileNotFoundError(f"{label} directory is missing: {directory}")
+    actual_names = {path.name for path in directory.glob(pattern) if path.is_file()}
+    if actual_names != expected_names:
+        missing = sorted(expected_names - actual_names)
+        unexpected = sorted(actual_names - expected_names)
+        raise RuntimeError(
+            f"{label} file set differs; missing={missing}, unexpected={unexpected}"
+        )
+
+
+def verify_papyrus_build() -> None:
+    source_names = {f"{stem}.psc" for stem in PAPYRUS_STEMS}
+    compiled_names = {f"{stem}.pex" for stem in PAPYRUS_STEMS}
+
+    require_exact_names(SOURCE_DIR, "Doro*.psc", source_names, "repository source")
+    require_exact_names(
+        STAGED_SOURCE_DIR, "*.psc", source_names, "compiler staging"
+    )
+    require_exact_names(
+        COMPILED_SCRIPT_DIR, "Doro*.pex", compiled_names, "compiler output"
+    )
+    require_exact_names(
+        INSTALLED_SCRIPT_DIR, "Doro*.pex", compiled_names, "installed scripts"
+    )
+
+    for stem in PAPYRUS_STEMS:
+        source_path = SOURCE_DIR / f"{stem}.psc"
+        staged_path = STAGED_SOURCE_DIR / f"{stem}.psc"
+        compiled_path = COMPILED_SCRIPT_DIR / f"{stem}.pex"
+        installed_path = INSTALLED_SCRIPT_DIR / f"{stem}.pex"
+
+        source_text = source_path.read_text(encoding="utf-8-sig")
+        expected_staged = UTF8_BOM + source_text.encode("utf-8")
+        if staged_path.read_bytes() != expected_staged:
+            raise RuntimeError(
+                f"compiler staging differs from repository source: {stem}.psc"
+            )
+        if compiled_path.stat().st_mtime_ns < staged_path.stat().st_mtime_ns:
+            raise RuntimeError(
+                f"compiler output is older than staged source: {stem}.pex"
+            )
+        if file_hash(compiled_path) != file_hash(installed_path):
+            raise RuntimeError(
+                f"installed PEX differs from compiler output: {stem}.pex"
+            )
+
+
+def verify_esp_build() -> None:
+    for path, label in (
+        (ESP_BUILDER, "ESP builder"),
+        (ESP_BACKUP_PATH, "ESP backup"),
+        (ESP_PATH, "built ESP"),
+    ):
+        if not path.is_file():
+            raise FileNotFoundError(f"{label} is missing: {path}")
+
+    newest_input_mtime = max(
+        ESP_BUILDER.stat().st_mtime_ns,
+        ESP_BACKUP_PATH.stat().st_mtime_ns,
+    )
+    if ESP_PATH.stat().st_mtime_ns < newest_input_mtime:
+        raise RuntimeError(
+            "built ESP is older than rebuild_doro_esp.py or its .esp.bak input"
+        )
+
+
+def build_archive(output_path: Path, replace: bool = False) -> None:
+    verify_papyrus_build()
+    verify_esp_build()
+
+    missing = [
+        relative
+        for relative in PACKAGE_ENTRIES
+        if not (MOD_ROOT / Path(relative)).is_file()
+    ]
+    if missing:
+        raise FileNotFoundError("missing runtime files: " + ", ".join(missing))
+
+    if output_path.exists() and not replace:
+        raise FileExistsError(
+            f"release archive already exists: {output_path}\n"
+            "Use --replace only after rebuilding and revalidating the same version."
+        )
+
+    partial_path = output_path.with_suffix(output_path.suffix + ".partial")
+    if partial_path.exists():
+        raise FileExistsError(f"partial archive already exists: {partial_path}")
+
+    try:
+        with zipfile.ZipFile(
+            partial_path,
+            mode="x",
+            compression=zipfile.ZIP_DEFLATED,
+            compresslevel=9,
+        ) as archive:
+            for relative in PACKAGE_ENTRIES:
+                archive.write(MOD_ROOT / Path(relative), arcname=relative)
+
+        with zipfile.ZipFile(partial_path, mode="r") as archive:
+            names = archive.namelist()
+            if names != list(PACKAGE_ENTRIES):
+                raise RuntimeError("release archive manifest or entry order differs")
+            if archive.testzip() is not None:
+                raise RuntimeError("release archive CRC verification failed")
+
+            for relative in PACKAGE_ENTRIES:
+                source_hash = file_hash(MOD_ROOT / Path(relative))
+                with archive.open(relative, mode="r") as stream:
+                    archived_hash = hash_stream(stream)
+                if archived_hash != source_hash:
+                    raise RuntimeError(
+                        f"archived bytes differ from source: {relative}"
+                    )
+
+        partial_path.replace(output_path)
+    except Exception:
+        partial_path.unlink(missing_ok=True)
+        raise
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build and verify the versioned Doro MO2 archive."
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="atomically replace an existing archive for the same VERSION",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    version = read_version()
+    output_path = ROOT / f"Nikke Doro Follower Plus - {version}.zip"
+    build_archive(output_path, replace=args.replace)
+
+    print(f"archive={output_path}")
+    print(f"entries={len(PACKAGE_ENTRIES)}")
+    print(f"bytes={output_path.stat().st_size}")
+    print(f"sha256={file_hash(output_path)}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(1)

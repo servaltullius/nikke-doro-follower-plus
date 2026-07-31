@@ -1,0 +1,104 @@
+# Nikke Doro Follower Plus
+
+현재 버전: **1.1.3**
+
+Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다. 전용 추종·대기·해산 상태, 소지품 및 보관함 대화, 수동 전투를 유발하지 않는 passive 동작, 자동 회복과 뒤처짐 복구를 제공합니다.
+
+## 주요 기능
+
+- 도로롱 전용 동행·대기·재동행·해산 대화
+- 비전투형·피해 면역 동행 설정과 플레이어 체력 회복
+- 원거리 또는 접근 불가 상황의 자동 위치 복구
+- 별도 보관함과 도로롱 본체 인벤토리
+- 도로롱 전용 반복 음성
+
+## 요구 사항
+
+- Skyrim Special Edition 계열
+- 직접 마스터: `Skyrim.esm`
+- SKSE 비의존
+
+## 설치
+
+1. `Nikke Doro Follower Plus - 1.1.3.zip`을 MO2로 설치합니다.
+2. 모드와 `AE_StellarBlade_Doro.esp`를 활성화합니다.
+3. 화이트런의 벨레쏘어 잡화점에서 도로롱과 대화합니다.
+
+### 1.1.x에서 업데이트
+
+1. 업데이트 전 세이브를 백업합니다.
+2. MO2에서 기존 모드를 새 ZIP으로 **Replace**합니다. **Merge는 사용하지 않습니다.**
+3. ESP와 `Doro*.pex` 9개를 반드시 같은 버전으로 함께 교체합니다.
+4. 기존 세이브를 불러온 뒤 도로롱과 대화해 동행 상태를 확인합니다.
+
+구 1.1의 도로롱 소유 바닐라 동물 팔로워 상태는 도로롱 전용 상태로 이전됩니다. 다른 팔로워 시스템의 일반 `pFollowerAlias`가 도로롱을 소유하거나 안전한 이전을 확인할 수 없는 경우에는 해당 alias와 팔로워 수를 변경하지 않고, 충돌을 피하기 위해 도로롱의 커스텀 동행·텔레포트·회복 틱을 중단합니다. 명시적인 동행 명령에서는 안내 알림이 표시됩니다.
+
+## 저장소 구조
+
+- `[NoDelete] [001-020]Nikke Doro Follower Plus/`: 배포 가능한 모드와 Papyrus 소스
+- `rebuild_doro_esp.py`: `AE_StellarBlade_Doro.esp.bak`에서 현재 ESP 재생성
+- `fix_doro_nif.py`: 도로롱 머리 NIF의 골격 이름 보정 도구
+- `tools/stage_doro_papyrus.py`: Papyrus 소스 9개를 UTF-8 BOM 형식으로 컴파일 입력에 동기화
+- `tools/tests/check_doro_*.py`: 소스와 ESP 회귀 검사
+- `tools/package_doro_release.py`: `VERSION`에 맞춘 18파일 MO2 ZIP 생성 및 무결성 확인
+
+`.wine-papyrus`, 외부 Papyrus 참고 소스, 임시 컴파일 결과, 과거 ZIP과 MO2의 로컬 `meta.ini`는 저장소에 포함하지 않습니다.
+
+## 빌드
+
+아래 명령은 저장소 루트에서 실행합니다. 현재 작업 환경에서는 Bethesda Papyrus 컴파일러를 Wine prefix의 `C:\PapyrusBuild`에 배치해 사용합니다. `.wine-papyrus`는 로컬 도구 체인이므로 Git에 포함하지 않습니다. 먼저 저장소의 PSC 9개를 UTF-8 BOM이 필요한 컴파일 입력으로 동기화합니다.
+
+```bash
+python3 tools/stage_doro_papyrus.py
+
+export WINEPREFIX="$PWD/.wine-papyrus"
+export WINEDEBUG=-all
+
+wine 'C:\PapyrusBuild\compiler\PapyrusCompiler.exe' \
+  'C:\PapyrusBuild\src' \
+  '-f=C:\PapyrusBuild\TESV_Papyrus_Flags.flg' \
+  '-i=C:\PapyrusBuild\src;C:\PapyrusBuild\vanilla' \
+  '-o=C:\PapyrusBuild\out' \
+  -all
+```
+
+컴파일 결과가 `9 succeeded, 0 failed`인지 확인합니다. 생성된 `Doro*.pex` 9개를 모드의 `scripts/`에 반영한 뒤 ESP를 재생성합니다.
+
+```bash
+cp .wine-papyrus/drive_c/PapyrusBuild/out/Doro*.pex \
+  "[NoDelete] [001-020]Nikke Doro Follower Plus/scripts/"
+
+python3 rebuild_doro_esp.py
+```
+
+`rebuild_doro_esp.py`는 저장소 상대경로를 사용하며, 원본 `AE_StellarBlade_Doro.esp.bak`은 변경하지 않습니다.
+
+## 검증과 패키징
+
+```bash
+for test_file in tools/tests/check_doro_*.py; do
+  python3 "$test_file"
+done
+
+python3 tools/package_doro_release.py
+```
+
+같은 버전의 ZIP을 검증 후 다시 생성할 때만 `--replace`를 명시합니다. 기존 ZIP은 새 ZIP이 완성되고 검증될 때까지 보존됩니다.
+
+```bash
+python3 tools/package_doro_release.py --replace
+```
+
+패키징 도구는 저장소 PSC와 컴파일 스테이징, 컴파일 출력 PEX와 설치 PEX가 모두 일치하고 컴파일 출력이 최신인지 먼저 확인합니다. ESP도 현재 빌더와 원본 `.esp.bak`보다 최신이어야 합니다. 그 다음 아래 런타임 파일 18개만 포함하고, ZIP 안의 모든 파일이 현재 모드 폴더와 바이트 단위로 같은지 확인합니다.
+
+- `AE_StellarBlade_Doro.esp`
+- `scripts/Doro*.pex` 9개
+- `Meshes/SB_Doro/*.nif` 4개
+- `Seq/AE_StellarBlade_Doro.seq`
+- `Sound/FX/DORO_V001_LP.wav`
+- `Sound/FX/DORO_V002_LP.wav`
+- `Textures/SB_Doro/CH_NPC_Dororog_A.dds`
+
+ESP의 `HEDR` 버전은 플러그인 파일 형식 값이며 모드 버전이 아닙니다. 배포 버전의 권위는 `VERSION`, Git 태그와 ZIP 파일명입니다.
+
+자동 검사는 실게임이나 기존 세이브 검증을 대체하지 않습니다. 1.1.3은 사용자 환경에서 기본 동작이 정상으로 보인다는 실게임 테스트 결과를 받았지만, 구 세이브 이전·외부 팔로워 시스템 충돌·게임 재시작·다층 지형·장시간 플레이가 모두 별도 시나리오로 확인됐다는 의미는 아닙니다.

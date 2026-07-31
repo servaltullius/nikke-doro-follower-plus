@@ -1,0 +1,715 @@
+Scriptname DoroFollowerController extends Actor
+{도로롱 전용 팔로우/대기/해산 상태 제어
+
+이 스크립트가 도로롱 액터의 update 타이머를 단독으로 소유한다.
+Papyrus의 update 등록은 Form 단위이므로(Form.psc: "All scripts attached to this form will
+get the update events" / "Unregister for OnUpdate events, all attached scripts will stop
+getting update events") 같은 액터에 붙은 여러 스크립트가 각자 등록하면 서로의 타이머를
+덮어쓰고, 하나가 해제하면 전부 멈춘다.
+
+따라서 RegisterForSingleUpdate / UnregisterForUpdate 호출은 ScheduleTick() 안에만 존재한다.
+DoroAutoTeleport와 DoroHealer는 각자의 due time에 맞춰 여기서 호출된다.}
+
+Faction Property DoroActiveFaction Auto
+{도로롱과 함께 여행 중일 때 추가되는 전용 팩션}
+
+Faction Property DoroWaitFaction Auto
+{도로롱이 기다리는 중일 때 추가되는 전용 팩션}
+
+Faction Property CurrentFollowerFaction Auto
+{기존 세이브 마이그레이션용 바닐라 팔로워 팩션}
+
+DialogueFollowerScript Property DialogueFollower Auto
+{기존 세이브의 바닐라 동물 팔로워 alias/슬롯을 안전하게 해제할 때 사용하는 퀘스트}
+
+Sound Property LoopAmbientSound Auto
+{도로롱 루프 효과음}
+
+float Property FollowCatchUpRadius = 120.0 Auto
+{플레이어와 너무 멀어지면 다시 따라붙는 반경}
+
+float Property FollowRadius = 48.0 Auto
+{플레이어 근처에서 유지하려는 반경}
+
+float Property LoadRecoveryDelay = 0.75 Auto
+{로딩 직후 셀/지형이 안정된 뒤 위치 복구를 시도할 때까지의 대기 시간}
+
+float Property LoadRecoveryDistance = 1800.0 Auto
+{로딩 복구 시에만 강제 위치 복구를 허용하는 최소 거리}
+
+float Property LoadRecoveryVerticalDistance = 160.0 Auto
+{구 세이브의 스크립트 상태 호환성을 위해 유지한다.
+ 근접한 수직 차이는 즉시 이동하지 않고 DoroAutoTeleport의 접근 진전 추적으로 판정한다.}
+
+float Property LoadRecoveryOffsetY = 48.0 Auto
+{로딩 복구 시 플레이어와 겹치지 않도록 옆으로 띄우는 거리}
+
+float Property LoadRecoveryOffsetZ = 24.0 Auto
+{작은 동물형 액터가 바닥에 박히지 않도록 약간 위로 띄우는 높이}
+
+float Property UnloadedTickInterval = 5.0 Auto
+{3D가 언로드된 동안 사용하는 느린 틱 주기. 언로드 중에도 틱을 유지해야
+ MoveToIfUnloaded 기반 원거리 복귀가 동작한다.}
+
+float LoopAmbientVolume = 1.0
+
+int LoopAmbientInstance = 0
+
+float TeleportDueTime = 0.0
+float HealDueTime = 0.0
+float LoadRecoveryDueTime = 0.0
+
+float Function ClampFloat(float value, float low, float high)
+    if value < low
+        return low
+    elseif value > high
+        return high
+    endif
+
+    return value
+EndFunction
+
+DoroAutoTeleport Function GetTeleportModule()
+    {같은 액터에 붙은 형제 스크립트를 얻는다. 형제 타입끼리는 직접 캐스팅할 수 없으므로
+     공통 상위 타입인 Actor를 거친다.}
+    Actor me = Self as Actor
+    return me as DoroAutoTeleport
+EndFunction
+
+DoroHealer Function GetHealerModule()
+    Actor me = Self as Actor
+    return me as DoroHealer
+EndFunction
+
+Function ScheduleTick(float delay)
+    {이 모드에서 update 타이머를 만지는 유일한 지점.}
+    if !ResolveLegacyState(false)
+        StopTicking()
+        return
+    endif
+
+    UnregisterForUpdate()
+    RegisterForSingleUpdate(ClampFloat(delay, 0.1, 60.0))
+EndFunction
+
+Function StopTicking()
+    UnregisterForUpdate()
+EndFunction
+
+Function ScheduleNextTick(float now)
+    if !IsFollowing()
+        ; 대기/해산 상태에서는 폴링을 완전히 멈춘다.
+        ; 대화 프래그먼트가 StartFollowing()에서 WakeUp()으로 다시 깨운다.
+        StopTicking()
+        return
+    endif
+
+    if !Self.Is3DLoaded()
+        ScheduleTick(ClampFloat(UnloadedTickInterval, 1.0, 30.0))
+        return
+    endif
+
+    float due = TeleportDueTime
+    if HealDueTime < due
+        due = HealDueTime
+    endif
+
+    if LoadRecoveryDueTime > 0.0 && LoadRecoveryDueTime < due
+        due = LoadRecoveryDueTime
+    endif
+
+    ScheduleTick(due - now)
+EndFunction
+
+Function WakeUp()
+    {상태가 바뀌어 즉시 재평가가 필요할 때 사용한다.}
+    float now = Utility.GetCurrentRealTime()
+    TeleportDueTime = now
+    HealDueTime = now
+    ScheduleNextTick(now)
+EndFunction
+
+float Function GetMaxCheckHorizon()
+    {teleport/heal의 due time이 정상적으로 놓일 수 있는 최대 거리.
+     DoroAutoTeleport/DoroHealer의 GetCheckInterval()이 30.0으로 클램프되므로 그 값과 같아야 한다.}
+    return 30.0
+EndFunction
+
+float Function GetMaxLoadRecoveryHorizon()
+    {로드 복구 due time의 최대 거리. QueueLoadRecovery()의
+     ClampFloat(LoadRecoveryDelay, 0.1, 10.0) 상한과 같아야 한다.}
+    return 10.0
+EndFunction
+
+float Function GetFallbackInterval()
+    {형제 스크립트를 얻지 못했을 때 due time을 밀어줄 간격.
+     이 값이 없으면 due가 영원히 과거에 머물러 ScheduleTick의 하한 0.1초가
+     그대로 주기가 되고, 초당 10회 틱이 영구화된다.}
+    return 5.0
+EndFunction
+
+Function RepairDueTimes(float now)
+    {Utility.GetCurrentRealTime()은 게임을 다시 켜면 0부터 다시 흐른다. 그래서 이전 세션에서
+     저장된 due time이 새 세션의 시계로는 '미래'로 보이고, 그 차이만큼 폴링이 통째로 멈춘다.
+
+     문턱은 넉넉히 잡으면 안 된다. 유효한 due 지평은 위 두 게터가 정의하는 30초/10초뿐이고,
+     그보다 먼 due는 반드시 이전 세션의 잔재이므로 즉시 실행 가능하도록 되돌린다.}
+    if TeleportDueTime > now + GetMaxCheckHorizon()
+        TeleportDueTime = now
+    endif
+
+    if HealDueTime > now + GetMaxCheckHorizon()
+        HealDueTime = now
+    endif
+
+    if LoadRecoveryDueTime > now + GetMaxLoadRecoveryHorizon()
+        LoadRecoveryDueTime = now
+    endif
+EndFunction
+
+Function EnsureLoopAmbient()
+    if LoopAmbientSound == None
+        return
+    endif
+
+    if !Self.Is3DLoaded()
+        return
+    endif
+
+    if LoopAmbientInstance != 0
+        ; 이미 재생 중이면 끊고 다시 틀지 않는다.
+        ; (OnLoad와 OnCellAttach가 연달아 오면 소리가 끊겨 들렸다.)
+        return
+    endif
+
+    LoopAmbientInstance = LoopAmbientSound.Play(Self)
+    if LoopAmbientInstance != 0
+        Sound.SetInstanceVolume(LoopAmbientInstance, LoopAmbientVolume)
+    endif
+EndFunction
+
+Function StopLoopAmbient()
+    if LoopAmbientInstance != 0
+        Sound.StopInstance(LoopAmbientInstance)
+        LoopAmbientInstance = 0
+    endif
+EndFunction
+
+Function ApplyPassiveMode()
+    {passive 설정의 유일한 주체. 헬퍼 스크립트는 이 값들을 건드리지 않는다.}
+    Self.SetGhost(true)
+    Self.SetPlayerTeammate(false, false)
+    Self.SetActorValue("Aggression", 0.0)
+    Self.SetActorValue("Assistance", 0.0)
+    Self.SetActorValue("Confidence", 0.0)
+
+    if Self.GetCombatState() != 0
+        Self.StopCombat()
+        Self.StopCombatAlarm()
+    endif
+EndFunction
+
+Function ClearPassiveMode()
+    Self.SetGhost(false)
+    Self.SetPlayerTeammate(false, false)
+
+    if Self.GetCombatState() != 0
+        Self.StopCombat()
+        Self.StopCombatAlarm()
+    endif
+EndFunction
+
+bool Function IsActiveFollower()
+    return DoroActiveFaction != None && Self.IsInFaction(DoroActiveFaction)
+EndFunction
+
+bool Function IsWaiting()
+    return DoroWaitFaction != None && Self.IsInFaction(DoroWaitFaction)
+EndFunction
+
+bool Function IsFollowing()
+    return IsActiveFollower() && !IsWaiting()
+EndFunction
+
+float Function GetFollowCatchUpRadius()
+    if FollowCatchUpRadius <= 0.0 || FollowCatchUpRadius > 140.0
+        return 120.0
+    endif
+
+    return FollowCatchUpRadius
+EndFunction
+
+float Function GetFollowRadius()
+    if FollowRadius <= 0.0 || FollowRadius > 64.0
+        return 48.0
+    endif
+
+    return FollowRadius
+EndFunction
+
+float Function GetLoadRecoveryDistance()
+    if LoadRecoveryDistance < 1500.0 || LoadRecoveryDistance > 4000.0
+        return 1800.0
+    endif
+
+    return LoadRecoveryDistance
+EndFunction
+
+float Function GetLoadRecoveryVerticalDistance()
+    if LoadRecoveryVerticalDistance < 120.0 || LoadRecoveryVerticalDistance > 320.0
+        return 160.0
+    endif
+
+    return LoadRecoveryVerticalDistance
+EndFunction
+
+float Function GetLoadRecoveryOffsetY()
+    if LoadRecoveryOffsetY <= 0.0 || LoadRecoveryOffsetY > 64.0
+        return 48.0
+    endif
+
+    return LoadRecoveryOffsetY
+EndFunction
+
+float Function GetLoadRecoveryOffsetZ()
+    if LoadRecoveryOffsetZ <= 0.0 || LoadRecoveryOffsetZ > 48.0
+        return 24.0
+    endif
+
+    return LoadRecoveryOffsetZ
+EndFunction
+
+bool Function NeedsLoadRecovery()
+    Actor player = Game.GetPlayer()
+    if player == None || !IsFollowing()
+        return false
+    endif
+
+    if !Self.Is3DLoaded()
+        return true
+    endif
+
+    return Self.GetDistance(player) > GetLoadRecoveryDistance()
+EndFunction
+
+Function RemoveLegacyFollowerFaction()
+    if CurrentFollowerFaction != None && Self.IsInFaction(CurrentFollowerFaction)
+        Self.RemoveFromFaction(CurrentFollowerFaction)
+    endif
+EndFunction
+
+DialogueFollowerScript Function GetDialogueFollowerQuest()
+    {새 프로퍼티가 기존 세이브에 아직 채워지지 않은 경우에도 Skyrim.esm의 원본 퀘스트를 찾는다.}
+    if DialogueFollower != None
+        return DialogueFollower
+    endif
+
+    Quest followerQuest = Game.GetFormFromFile(0x000750BA, "Skyrim.esm") as Quest
+    if followerQuest == None
+        return None
+    endif
+
+    return followerQuest as DialogueFollowerScript
+EndFunction
+
+bool Function HasLegacyFollowerState()
+    if CurrentFollowerFaction != None && Self.IsInFaction(CurrentFollowerFaction)
+        return true
+    endif
+
+    DialogueFollowerScript followerQuest = GetDialogueFollowerQuest()
+    if followerQuest == None || followerQuest.pAnimalAlias == None
+        return false
+    endif
+
+    return followerQuest.pAnimalAlias.GetReference() == Self
+EndFunction
+
+bool Function HasManagedHumanFollowerState()
+    {다른 팔로워 시스템이 바닐라 일반 팔로워 alias로 도로롱을 관리하는지 확인한다.
+     이 alias와 PlayerFollowerCount는 이 모드가 소유하지 않으므로 절대 임의로 해제하지 않는다.}
+    DialogueFollowerScript followerQuest = GetDialogueFollowerQuest()
+    if followerQuest == None || followerQuest.pFollowerAlias == None
+        return false
+    endif
+
+    return followerQuest.pFollowerAlias.GetReference() == Self
+EndFunction
+
+Function RollbackLegacyMigration(bool addedActiveFaction, bool addedWaitFaction)
+    {실패한 이번 시도에서 새로 추가한 팩션만 되돌린다. 기존 partial 상태는 보존한다.}
+    if addedWaitFaction && DoroWaitFaction != None && Self.IsInFaction(DoroWaitFaction)
+        Self.RemoveFromFaction(DoroWaitFaction)
+    endif
+
+    if addedActiveFaction && DoroActiveFaction != None && Self.IsInFaction(DoroActiveFaction)
+        Self.RemoveFromFaction(DoroActiveFaction)
+    endif
+EndFunction
+
+bool Function MigrateLegacyFollower()
+    {구 1.1은 SetAnimal()로 바닐라 동물 alias/슬롯을 잡은 뒤 CurrentFollowerFaction을
+     추가했다. 새 팩션 상태를 먼저 확정한 다음에만 구 상태를 제거한다.}
+    DialogueFollowerScript followerQuest = GetDialogueFollowerQuest()
+
+    ; 하나라도 바인딩되지 않았으면 구 상태를 그대로 둔다. ApplyCurrentMode의 비활성 분기도
+    ; CurrentFollowerFaction을 임의로 제거하지 않으므로 다음 로드에서 다시 시도할 수 있다.
+    if CurrentFollowerFaction == None || DoroActiveFaction == None || DoroWaitFaction == None
+        return false
+    endif
+
+    if followerQuest == None
+        return false
+    endif
+
+    ReferenceAlias managedFollowerAlias = followerQuest.pFollowerAlias
+    ReferenceAlias legacyAnimalAlias = followerQuest.pAnimalAlias
+    GlobalVariable playerAnimalCount = followerQuest.pPlayerAnimalCount
+    if managedFollowerAlias == None || legacyAnimalAlias == None || playerAnimalCount == None
+        return false
+    endif
+
+    ; CurrentFollowerFaction만으로는 구 동물 상태와 일반 팔로워 상태를 구분할 수 없다.
+    ; 일반 alias가 실제로 도로롱을 소유하면 해당 시스템의 상태를 보존하고 이전을 중단한다.
+    if managedFollowerAlias.GetReference() == Self
+        return false
+    endif
+
+    bool hasLegacyFaction = Self.IsInFaction(CurrentFollowerFaction)
+    bool legacyAliasIsDoro = legacyAnimalAlias.GetReference() == Self
+    if !hasLegacyFaction && !legacyAliasIsDoro
+        return false
+    endif
+
+    bool wasWaiting = Self.GetActorValue("WaitingForPlayer") > 0.0
+    bool addedActiveFaction = false
+    bool addedWaitFaction = false
+
+    if !Self.IsInFaction(DoroActiveFaction)
+        Self.AddToFaction(DoroActiveFaction)
+        if Self.IsInFaction(DoroActiveFaction)
+            addedActiveFaction = true
+        endif
+    endif
+    if !Self.IsInFaction(DoroActiveFaction)
+        return false
+    endif
+
+    if wasWaiting && !Self.IsInFaction(DoroWaitFaction)
+        Self.AddToFaction(DoroWaitFaction)
+        if Self.IsInFaction(DoroWaitFaction)
+            addedWaitFaction = true
+        endif
+    endif
+    if wasWaiting && !Self.IsInFaction(DoroWaitFaction)
+        RollbackLegacyMigration(addedActiveFaction, addedWaitFaction)
+        return false
+    endif
+
+    if legacyAliasIsDoro
+        ; DismissAnimal()은 사용자에게 바닐라 해산 메시지를 표시한다. 같은 정리만 조용히 한다.
+        legacyAnimalAlias.UnregisterForUpdateGameTime()
+        legacyAnimalAlias.Clear()
+        if legacyAnimalAlias.GetReference() == Self
+            if wasWaiting
+                legacyAnimalAlias.RegisterForUpdateGameTime(72.0)
+            endif
+            RollbackLegacyMigration(addedActiveFaction, addedWaitFaction)
+            return false
+        endif
+
+        playerAnimalCount.SetValue(0.0)
+        Self.SetActorValue("Variable04", 0.0)
+    endif
+
+    Self.SetActorValue("WaitingForPlayer", 0.0)
+    Self.SetPlayerTeammate(false, false)
+    if hasLegacyFaction
+        RemoveLegacyFollowerFaction()
+    endif
+    return true
+EndFunction
+
+bool Function ResolveLegacyState(bool showFailureNotification)
+    {커스텀 상태를 실행하기 전에 외부 일반 팔로워 소유권과 구 동물 상태를 정리한다.
+     실패하면 어떤 커스텀 틱이나 actor/package 변경도 진행하지 않는다.}
+    if HasManagedHumanFollowerState()
+        if showFailureNotification
+            Debug.Notification("도로롱이 다른 팔로워 시스템에서 관리되고 있습니다.")
+        endif
+        return false
+    endif
+
+    if !HasLegacyFollowerState()
+        return true
+    endif
+
+    if MigrateLegacyFollower()
+        return true
+    endif
+
+    if showFailureNotification
+        Debug.Notification("도로롱의 이전 추종 상태를 안전하게 이전하지 못했습니다.")
+    endif
+    return false
+EndFunction
+
+bool Function PrepareLegacyStateForCommand()
+    {명시적인 새 추종 명령 전에 구 상태를 안전하게 정리한다. 실패하면 상태를 섞지 않는다.}
+    return ResolveLegacyState(true)
+EndFunction
+
+Function ApplyCurrentMode()
+    Actor player = Game.GetPlayer()
+
+    EnsureLoopAmbient()
+    if !ResolveLegacyState(false)
+        ; 구 상태를 완전하게 이전하지 못했거나 다른 시스템의 일반 alias가 도로롱을
+        ; 소유하면 teammate/package와 커스텀 타이머를 모두 그대로 둔다.
+        StopTicking()
+        return
+    endif
+
+    if IsActiveFollower()
+        ApplyPassiveMode()
+    endif
+
+    if IsWaiting()
+        Self.ClearKeepOffsetFromActor()
+        Self.SetDontMove(true)
+        Self.SetPlayerTeammate(false, false)
+        return
+    endif
+
+    if IsActiveFollower()
+        Self.SetDontMove(false)
+        Self.SetPlayerTeammate(false, false)
+        Self.ClearKeepOffsetFromActor()
+        if player != None
+            Self.KeepOffsetFromActor(player, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, GetFollowCatchUpRadius(), GetFollowRadius())
+        endif
+        return
+    endif
+
+    Self.ClearKeepOffsetFromActor()
+    Self.SetDontMove(false)
+    ClearPassiveMode()
+    Self.EvaluatePackage()
+EndFunction
+
+Function QueueLoadRecovery()
+    float now = Utility.GetCurrentRealTime()
+    RepairDueTimes(now)
+
+    if !ResolveLegacyState(false)
+        StopTicking()
+        return
+    endif
+
+    if NeedsLoadRecovery()
+        LoadRecoveryDueTime = now + ClampFloat(LoadRecoveryDelay, 0.1, 10.0)
+    endif
+
+    if TeleportDueTime < now
+        TeleportDueTime = now
+    endif
+
+    if HealDueTime < now
+        HealDueTime = now
+    endif
+
+    DoroAutoTeleport teleportModule = GetTeleportModule()
+    if teleportModule != None
+        teleportModule.ResetApproachTracking()
+    endif
+
+    ScheduleNextTick(now)
+EndFunction
+
+Function PlaceNearPlayer(Actor player)
+    if player == None
+        return
+    endif
+
+    float offsetY = GetLoadRecoveryOffsetY()
+    float offsetZ = GetLoadRecoveryOffsetZ()
+
+    if Self.Is3DLoaded()
+        Self.MoveTo(player, 0.0, offsetY, offsetZ, false)
+    else
+        Self.MoveToIfUnloaded(player, 0.0, offsetY, offsetZ)
+    endif
+EndFunction
+
+bool Function RecoverFollowPosition()
+    {실제로 재배치했으면 true. 호출자는 같은 틱에서 또 옮기지 않기 위해 이 값을 봐야 한다.}
+    Actor player = Game.GetPlayer()
+    if player == None || !IsFollowing()
+        return false
+    endif
+
+    if !NeedsLoadRecovery()
+        return false
+    endif
+
+    PlaceNearPlayer(player)
+
+    ApplyCurrentMode()
+    return true
+EndFunction
+
+Function StartFollowing()
+    if !PrepareLegacyStateForCommand()
+        return
+    endif
+
+    if DoroActiveFaction != None && !Self.IsInFaction(DoroActiveFaction)
+        Self.AddToFaction(DoroActiveFaction)
+    endif
+
+    if DoroWaitFaction != None && Self.IsInFaction(DoroWaitFaction)
+        Self.RemoveFromFaction(DoroWaitFaction)
+    endif
+
+    ApplyCurrentMode()
+    WakeUp()
+EndFunction
+
+Function WaitHere()
+    if !PrepareLegacyStateForCommand()
+        return
+    endif
+
+    if DoroActiveFaction != None && !Self.IsInFaction(DoroActiveFaction)
+        Self.AddToFaction(DoroActiveFaction)
+    endif
+
+    if DoroWaitFaction != None && !Self.IsInFaction(DoroWaitFaction)
+        Self.AddToFaction(DoroWaitFaction)
+    endif
+
+    ApplyCurrentMode()
+    ScheduleNextTick(Utility.GetCurrentRealTime())
+EndFunction
+
+Function DismissFollower()
+    if !PrepareLegacyStateForCommand()
+        return
+    endif
+
+    if DoroWaitFaction != None && Self.IsInFaction(DoroWaitFaction)
+        Self.RemoveFromFaction(DoroWaitFaction)
+    endif
+
+    if DoroActiveFaction != None && Self.IsInFaction(DoroActiveFaction)
+        Self.RemoveFromFaction(DoroActiveFaction)
+    endif
+
+    ApplyCurrentMode()
+    ScheduleNextTick(Utility.GetCurrentRealTime())
+EndFunction
+
+Event OnInit()
+    ApplyCurrentMode()
+    QueueLoadRecovery()
+EndEvent
+
+Event OnLoad()
+    ; LoopAmbientInstance는 평범한 int 변수라 세이브에 저장되지만, 사운드 인스턴스 핸들은
+    ; 세이브를 다시 불러오면 무효해진다. 그대로 두면 EnsureLoopAmbient()의 중복재생 가드에
+    ; 걸려 루프음이 영영 나오지 않는다. 그래서 여기서만 핸들 수명을 리셋한다.
+    ; (OnCellAttach는 같은 세션 안의 연속 호출이므로 가드를 그대로 둔다.)
+    StopLoopAmbient()
+    EnsureLoopAmbient()
+    ApplyCurrentMode()
+    QueueLoadRecovery()
+EndEvent
+
+Event OnCellAttach()
+    EnsureLoopAmbient()
+    ApplyCurrentMode()
+    QueueLoadRecovery()
+EndEvent
+
+Event OnUpdate()
+    float now = Utility.GetCurrentRealTime()
+    RepairDueTimes(now)
+
+    if !ResolveLegacyState(false)
+        StopTicking()
+        return
+    endif
+
+    bool placedThisTick = false
+    if LoadRecoveryDueTime > 0.0 && now >= LoadRecoveryDueTime
+        LoadRecoveryDueTime = 0.0
+        placedThisTick = RecoverFollowPosition()
+    endif
+
+    if IsFollowing()
+        ApplyPassiveMode()
+
+        if !Self.Is3DLoaded()
+            ; 언로드 상태에서는 거리 계산이 성립하지 않으므로 곧바로 플레이어 곁으로 옮긴다.
+            ; 예전에는 OnUnload에서 타이머를 꺼버려 이 경로에 도달할 수 없었다.
+            ;
+            ; placedThisTick 검사가 없으면 로드 복구가 발동한 틱에서 재배치가 두 번 일어난다.
+            ; MoveToIfUnloaded는 3D를 동기적으로 붙이지 않으므로 위에서 옮긴 직후에도
+            ; !Is3DLoaded()가 여전히 참이라, PlaceNearPlayer와 ApplyCurrentMode가 중복 실행된다.
+            if !placedThisTick
+                Actor player = Game.GetPlayer()
+                if player != None
+                    PlaceNearPlayer(player)
+                    ApplyCurrentMode()
+                endif
+            endif
+        else
+            ; due time은 모듈을 얻지 못했을 때도 반드시 전진시킨다.
+            ; 그러지 않으면 ScheduleNextTick()이 매번 음수 delay를 계산하고
+            ; ScheduleTick()의 하한 0.1초에 걸려 초당 10회 틱이 영구화된다.
+            if now >= TeleportDueTime
+                DoroAutoTeleport teleportModule = GetTeleportModule()
+                if teleportModule != None
+                    teleportModule.RunTeleportCheck()
+                    TeleportDueTime = now + teleportModule.GetCheckInterval()
+                else
+                    TeleportDueTime = now + GetFallbackInterval()
+                endif
+            endif
+
+            if now >= HealDueTime
+                DoroHealer healerModule = GetHealerModule()
+                if healerModule != None
+                    healerModule.RunHealCheck()
+                    HealDueTime = now + healerModule.GetCheckInterval()
+                else
+                    HealDueTime = now + GetFallbackInterval()
+                endif
+            endif
+        endif
+    endif
+
+    ScheduleNextTick(now)
+EndEvent
+
+Event OnCombatStateChanged(Actor akTarget, int aeCombatState)
+    if !ResolveLegacyState(false)
+        StopTicking()
+        return
+    endif
+
+    if aeCombatState != 0 && IsActiveFollower()
+        ApplyPassiveMode()
+    endif
+
+    if IsFollowing()
+        WakeUp()
+    endif
+EndEvent
+
+Event OnUnload()
+    ; 여기서 UnregisterForUpdate()를 부르지 않는다.
+    ; 언로드된 뒤에도 틱이 살아 있어야 플레이어에게서 뒤처졌을 때 복귀할 수 있다.
+    StopLoopAmbient()
+    ScheduleNextTick(Utility.GetCurrentRealTime())
+EndEvent

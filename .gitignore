@@ -1,0 +1,37 @@
+# Local toolchains, caches, and automation state
+/.wine-papyrus/
+/.playwright-mcp/
+/tmp_compile_doro/
+/tmp_disasm/
+/__pycache__/
+/\\/
+**/__pycache__/
+*.py[cod]
+
+# External reference sources and compilers
+/tools/papyrus-compiler/
+/tools/papyrus-source/
+
+# Generated release archives
+/*.zip
+*.partial
+
+# Duplicate package extractions at the repository root
+/AE_StellarBlade_Doro.esp
+/Meshes/
+/scripts/
+/Seq/
+/Sound/
+/Textures/
+
+# MO2/editor/compiler-local files and stale legacy payloads
+**/meta.ini
+**/*Zone.Identifier
+**/.vscode/
+*.code-workspace
+*.ppj
+*.pas
+**/scripts/LR_CatFollowTime.pex
+**/scripts/SummonNPC.pex
+**/Sound/FX/DORO_Voice*.wav
+**/Meshes/SB_Doro/*.nif.bak
