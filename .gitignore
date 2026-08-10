@@ -4,6 +4,8 @@
 /tmp_compile_doro/
 /tmp_disasm/
 /__pycache__/
+/skse/DoroCollision/build*/
+/skse/DoroCollision/.xwin
 /\\/
 **/__pycache__/
 *.py[cod]

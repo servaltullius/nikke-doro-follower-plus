@@ -54,6 +54,24 @@ def main() -> int:
     failures = []
     code = strip_comments((SOURCE_DIR / CONTROLLER).read_text(encoding="utf-8"))
 
+    if "float LoopAmbientVolume = 0.70" not in code:
+        failures.append("루프 음성 기본 볼륨이 70%가 아닙니다")
+    if "float Function GetLoopAmbientVolume()" not in code:
+        failures.append("구 세이브와 무관하게 현재 볼륨을 정하는 getter가 없습니다")
+    else:
+        volume_getter = code.split(
+            "float Function GetLoopAmbientVolume()", 1
+        )[1].split("EndFunction", 1)[0]
+        if "return 0.70" not in volume_getter:
+            failures.append("GetLoopAmbientVolume()이 70%를 반환하지 않습니다")
+    if (
+        "Sound.SetInstanceVolume(LoopAmbientInstance, GetLoopAmbientVolume())"
+        not in code
+    ):
+        failures.append("루프 음성 인스턴스에 70% getter를 적용하지 않습니다")
+    if "Sound.SetInstanceVolume(LoopAmbientInstance, LoopAmbientVolume)" in code:
+        failures.append("구 세이브의 100% 볼륨 필드를 직접 사용하고 있습니다")
+
     # 가드가 실제로 존재하는지 (없으면 이 테스트의 전제가 사라진 것)
     ensure = code.split("Function EnsureLoopAmbient()", 1)
     if len(ensure) < 2:
