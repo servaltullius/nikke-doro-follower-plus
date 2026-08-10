@@ -14,7 +14,7 @@
 using namespace std::literals;
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 1, 1, 3, 0 },
+	.Version = REL::Version{ 1, 1, 4, 0 },
 	.Name = "DoroCollision"sv,
 	.Author = ""sv,
 	.SupportEmail = ""sv,
