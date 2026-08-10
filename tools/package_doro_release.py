@@ -28,6 +28,7 @@ PAPYRUS_STEMS = (
     "DoroCommandDismiss",
     "DoroCommandFollow",
     "DoroCommandWait",
+    "DoroCollision",
     "DoroFollowerController",
     "DoroHealer",
     "DoroOpenActorInventory",
@@ -43,6 +44,7 @@ PACKAGE_ENTRIES = (
     "scripts/DoroCommandDismiss.pex",
     "scripts/DoroCommandFollow.pex",
     "scripts/DoroCommandWait.pex",
+    "scripts/DoroCollision.pex",
     "scripts/DoroFollowerController.pex",
     "scripts/DoroHealer.pex",
     "scripts/DoroOpenActorInventory.pex",
@@ -56,6 +58,7 @@ PACKAGE_ENTRIES = (
     "Sound/FX/DORO_V001_LP.wav",
     "Sound/FX/DORO_V002_LP.wav",
     "Textures/SB_Doro/CH_NPC_Dororog_A.dds",
+    "SKSE/Plugins/DoroCollision.dll",
 )
 
 

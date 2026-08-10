@@ -18,8 +18,8 @@ float Property CombatTeleportDistance = 900.0 Auto
 float Property CombatCheckInterval = 1.5 Auto
 {전투 중 거리 체크 주기 (초)}
 
-float Property TeleportOffsetY = 48.0 Auto
-{플레이어 바로 옆으로 겹치지 않게 약간 띄워서 배치}
+float Property TeleportOffsetY = 120.0 Auto
+{텔레포트 직후 플레이어와 액터 충돌 캡슐이 겹치지 않도록 충분히 띄워서 배치}
 
 float Property TeleportOffsetZ = 24.0 Auto
 {작은 동물형 액터가 바닥에 박히지 않도록 약간 위로 띄워서 배치}
@@ -152,8 +152,9 @@ int Function GetStuckCheckLimit()
 EndFunction
 
 float Function GetTeleportOffsetY()
-    if TeleportOffsetY <= 0.0 || TeleportOffsetY > 64.0
-        return 48.0
+    ; 구 세이브에는 48.0이 저장돼 있으므로 새 기본값만 바꾸면 충돌 회피가 적용되지 않는다.
+    if TeleportOffsetY < 96.0 || TeleportOffsetY > 160.0
+        return 120.0
     endif
 
     return TeleportOffsetY
@@ -213,6 +214,7 @@ EndFunction
 
 Function TeleportNearPlayer(Actor player)
     PlaceAtPlayerLevel(player)
+    DoroCollision.SetCharacterCollisionDisabled(Self, true)
     ResetApproachTracking()
     RefreshFollowMode()
 EndFunction

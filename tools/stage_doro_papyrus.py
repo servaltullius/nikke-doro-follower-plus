@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the nine Doro PSC sources as UTF-8 with BOM for PapyrusCompiler."""
+"""Stage the ten Doro PSC sources as UTF-8 with BOM for PapyrusCompiler."""
 
 import argparse
 import os
@@ -23,6 +23,7 @@ SOURCE_NAMES = (
     "DoroCommandDismiss.psc",
     "DoroCommandFollow.psc",
     "DoroCommandWait.psc",
+    "DoroCollision.psc",
     "DoroFollowerController.psc",
     "DoroHealer.psc",
     "DoroOpenActorInventory.psc",

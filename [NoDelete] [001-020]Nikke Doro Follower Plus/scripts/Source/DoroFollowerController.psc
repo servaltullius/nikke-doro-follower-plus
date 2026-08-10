@@ -41,8 +41,8 @@ float Property LoadRecoveryVerticalDistance = 160.0 Auto
 {구 세이브의 스크립트 상태 호환성을 위해 유지한다.
  근접한 수직 차이는 즉시 이동하지 않고 DoroAutoTeleport의 접근 진전 추적으로 판정한다.}
 
-float Property LoadRecoveryOffsetY = 48.0 Auto
-{로딩 복구 시 플레이어와 겹치지 않도록 옆으로 띄우는 거리}
+float Property LoadRecoveryOffsetY = 120.0 Auto
+{로딩 복구 시 플레이어와 액터 충돌 캡슐이 겹치지 않도록 옆으로 띄우는 거리}
 
 float Property LoadRecoveryOffsetZ = 24.0 Auto
 {작은 동물형 액터가 바닥에 박히지 않도록 약간 위로 띄우는 높이}
@@ -51,7 +51,8 @@ float Property UnloadedTickInterval = 5.0 Auto
 {3D가 언로드된 동안 사용하는 느린 틱 주기. 언로드 중에도 틱을 유지해야
  MoveToIfUnloaded 기반 원거리 복귀가 동작한다.}
 
-float LoopAmbientVolume = 1.0
+; 구 세이브의 저장 필드 호환성을 위해 유지한다. 실제 재생 볼륨은 GetLoopAmbientVolume()이 결정한다.
+float LoopAmbientVolume = 0.70
 
 int LoopAmbientInstance = 0
 
@@ -184,8 +185,13 @@ Function EnsureLoopAmbient()
 
     LoopAmbientInstance = LoopAmbientSound.Play(Self)
     if LoopAmbientInstance != 0
-        Sound.SetInstanceVolume(LoopAmbientInstance, LoopAmbientVolume)
+        Sound.SetInstanceVolume(LoopAmbientInstance, GetLoopAmbientVolume())
     endif
+EndFunction
+
+float Function GetLoopAmbientVolume()
+    {구 세이브에는 기존 1.0 값이 저장돼 있으므로 필드 초기값에 의존하지 않고 70%를 적용한다.}
+    return 0.70
 EndFunction
 
 Function StopLoopAmbient()
@@ -197,6 +203,7 @@ EndFunction
 
 Function ApplyPassiveMode()
     {passive 설정의 유일한 주체. 헬퍼 스크립트는 이 값들을 건드리지 않는다.}
+    EnsureCharacterCollisionDisabled()
     Self.SetGhost(true)
     Self.SetPlayerTeammate(false, false)
     Self.SetActorValue("Aggression", 0.0)
@@ -207,6 +214,12 @@ Function ApplyPassiveMode()
         Self.StopCombat()
         Self.StopCombatAlarm()
     endif
+EndFunction
+
+bool Function EnsureCharacterCollisionDisabled()
+    {셀 전환이나 텔레포트로 캐릭터 컨트롤러가 다시 만들어져도 재적용한다.
+     false는 아직 3D/컨트롤러가 준비되지 않았다는 뜻이며 다음 이벤트나 틱에서 다시 시도한다.}
+    return DoroCollision.SetCharacterCollisionDisabled(Self, true)
 EndFunction
 
 Function ClearPassiveMode()
@@ -264,8 +277,9 @@ float Function GetLoadRecoveryVerticalDistance()
 EndFunction
 
 float Function GetLoadRecoveryOffsetY()
-    if LoadRecoveryOffsetY <= 0.0 || LoadRecoveryOffsetY > 64.0
-        return 48.0
+    ; 구 세이브의 48.0도 안전한 배치 간격으로 올린다.
+    if LoadRecoveryOffsetY < 96.0 || LoadRecoveryOffsetY > 160.0
+        return 120.0
     endif
 
     return LoadRecoveryOffsetY
@@ -462,6 +476,7 @@ EndFunction
 Function ApplyCurrentMode()
     Actor player = Game.GetPlayer()
 
+    EnsureCharacterCollisionDisabled()
     EnsureLoopAmbient()
     if !ResolveLegacyState(false)
         ; 구 상태를 완전하게 이전하지 못했거나 다른 시스템의 일반 alias가 도로롱을
@@ -539,6 +554,8 @@ Function PlaceNearPlayer(Actor player)
     else
         Self.MoveToIfUnloaded(player, 0.0, offsetY, offsetZ)
     endif
+
+    EnsureCharacterCollisionDisabled()
 EndFunction
 
 bool Function RecoverFollowPosition()
@@ -634,6 +651,8 @@ EndEvent
 Event OnUpdate()
     float now = Utility.GetCurrentRealTime()
     RepairDueTimes(now)
+
+    EnsureCharacterCollisionDisabled()
 
     if !ResolveLegacyState(false)
         StopTicking()

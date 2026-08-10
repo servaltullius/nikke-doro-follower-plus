@@ -86,7 +86,11 @@ def main() -> int:
 
     expect_contains("DoroFollowerController.psc", controller, "float Property LoadRecoveryDelay")
     expect_contains("DoroFollowerController.psc", controller, "float Property LoadRecoveryVerticalDistance")
-    expect_contains("DoroFollowerController.psc", controller, "float Property LoadRecoveryOffsetY")
+    expect_contains(
+        "DoroFollowerController.psc",
+        controller,
+        "float Property LoadRecoveryOffsetY = 120.0 Auto",
+    )
     expect_contains("DoroFollowerController.psc", controller, "float Property LoadRecoveryOffsetZ")
     expect_contains("DoroFollowerController.psc", controller, "Function QueueLoadRecovery()")
     expect_contains("DoroFollowerController.psc", controller, "Function RecoverFollowPosition()")
@@ -94,6 +98,19 @@ def main() -> int:
                     "LoadRecoveryDueTime = now + ClampFloat(LoadRecoveryDelay, 0.1, 10.0)")
     expect_contains("DoroFollowerController.psc", controller, "bool Function NeedsLoadRecovery()")
     controller_code = strip_comments(controller)
+    load_offset = function_body(
+        controller_code, "float Function GetLoadRecoveryOffsetY()"
+    )
+    expect_contains(
+        "DoroFollowerController.GetLoadRecoveryOffsetY",
+        load_offset,
+        "if LoadRecoveryOffsetY < 96.0 || LoadRecoveryOffsetY > 160.0",
+    )
+    expect_contains(
+        "DoroFollowerController.GetLoadRecoveryOffsetY",
+        load_offset,
+        "return 120.0",
+    )
     needs_recovery = function_body(
         controller_code, "bool Function NeedsLoadRecovery()"
     )
@@ -135,7 +152,26 @@ def main() -> int:
     unload_body = function_body(controller_code, "Event OnUnload()", "EndEvent")
     expect_not_contains("DoroFollowerController.OnUnload", unload_body, "UnregisterForUpdate()")
 
+    expect_contains(
+        "DoroAutoTeleport.psc",
+        auto,
+        "float Property TeleportOffsetY = 120.0 Auto",
+    )
     expect_contains("DoroAutoTeleport.psc", auto, "float Property TeleportOffsetZ")
+    auto_code = strip_comments(auto)
+    teleport_offset = function_body(
+        auto_code, "float Function GetTeleportOffsetY()"
+    )
+    expect_contains(
+        "DoroAutoTeleport.GetTeleportOffsetY",
+        teleport_offset,
+        "if TeleportOffsetY < 96.0 || TeleportOffsetY > 160.0",
+    )
+    expect_contains(
+        "DoroAutoTeleport.GetTeleportOffsetY",
+        teleport_offset,
+        "return 120.0",
+    )
     expect_contains("DoroAutoTeleport.psc", auto, "Self.MoveTo(player, 0.0, offsetY, offsetZ, false)")
     expect_contains("DoroAutoTeleport.psc", auto, "Self.MoveToIfUnloaded(player, 0.0, offsetY, offsetZ)")
     expect_not_contains("DoroAutoTeleport.psc", auto, "Self.SetPosition(")
