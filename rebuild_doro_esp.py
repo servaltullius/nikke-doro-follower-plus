@@ -8,12 +8,14 @@ Starts from the original backup and applies all modifications:
 4. Remove Doro-specific INFOs from vanilla DialogueFollower topics
 5. Add Doro-only recruit / wait / resume / dismiss / stash / actor inventory dialogue branches
 6. Add hidden storage CONT 0x01000D87 and custom state FACT records
+7. Point the loop SNDR at the _LP wavs and set its static attenuation to 70% volume
 """
 
 import os
 import struct
 import sys
 import tempfile
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -43,6 +45,11 @@ DORO_STORAGE_BRANCH_FORMID = 0x01000D9C
 DORO_STORAGE_DIAL_FORMID = 0x01000D9D
 DORO_STORAGE_INFO_FORMID = 0x01000D9E
 DORO_LOOP_SNDR_FORMID = 0x01000D83
+# The loop is played by the engine through Doro's inherited audio template
+# (NPC_ CSCR -> AudioTemplateDORO CSDT 7 -> SNDR), exactly like vanilla
+# AudioTemplateSkeever/NPCSkeeverBreatheLP. Scripts must not Play it as well.
+DORO_AUDIO_TEMPLATE_FORMID = 0x01000D85
+CREATURE_SOUND_LOOP_TYPE = 7
 CURRENT_FOLLOWER_FACTION_FORMID = 0x0005C84E
 FOLLOWER_QUEST_FORMID = 0x000750BA
 DORO_QUEST_FORMID = 0x01000810
@@ -52,7 +59,9 @@ ORIG_LOOP_PATH_2 = b'Data\\Sound\\FX\\DORO_Voice02.wav\x00'
 NEW_LOOP_PATH_1 = b'Data\\Sound\\FX\\DORO_V001_LP.wav\x00'
 NEW_LOOP_PATH_2 = b'Data\\Sound\\FX\\DORO_V002_LP.wav\x00'
 ORIG_LOOP_BNAM = b'BNAM\x06\x00\x00\x08\x80\x00\x0e\x08'
-NEW_LOOP_BNAM = b'BNAM\x06\x00\x00\x08\x80\x00\x00\x00'
+# Static attenuation is stored in 1/100 dB; 20*log10(0.70) = -3.10 dB.
+LOOP_STATIC_ATTENUATION_CDB = 310
+NEW_LOOP_BNAM = b'BNAM\x06\x00\x00\x08\x80\x00' + struct.pack('<H', LOOP_STATIC_ATTENUATION_CDB)
 
 FOLLOW_TOPIC_FORMID = 0x00075083
 WAIT_TOPIC_FORMID = 0x00075084
@@ -75,7 +84,7 @@ def patch_loop_sound_paths(data: bytes) -> bytes:
 
 
 def patch_loop_sound_attenuation(data: bytes) -> bytes:
-    """Lower loop sound static attenuation to 0.00 dB for audibility."""
+    """Set loop sound static attenuation from 20.62 dB to 3.10 dB (70% volume)."""
     return data.replace(ORIG_LOOP_BNAM, NEW_LOOP_BNAM)
 
 
@@ -162,6 +171,74 @@ def single_u32_subrecord(payload: bytes, signature: bytes) -> int:
     return struct.unpack('<I', values[0])[0]
 
 
+def record_payload(data: bytes, offset: int, payload: bytes) -> bytes:
+    """Return a record's subrecord bytes, inflating zlib-compressed records."""
+    flags = struct.unpack_from('<I', data, offset + 8)[0]
+    if not flags & 0x00040000:
+        return payload
+    expected_size = struct.unpack_from('<I', payload, 0)[0]
+    inflated = zlib.decompress(payload[4:])
+    if len(inflated) != expected_size:
+        raise ValueError(f"decompressed size {len(inflated)} != {expected_size}")
+    return inflated
+
+
+def validate_loop_sound_source(data: bytes, entries: list) -> list[str]:
+    """The loop must have exactly one source: Doro's inherited audio template."""
+    errors = []
+    payloads = {}
+    for signature, formid, payload, offset in entries:
+        if formid in (DORO_NPC_FORMID, DORO_AUDIO_TEMPLATE_FORMID, DORO_LOOP_SNDR_FORMID):
+            try:
+                payloads[(signature, formid)] = parse_subrecords_strict(
+                    record_payload(data, offset, payload)
+                )
+            except (ValueError, struct.error, zlib.error) as exc:
+                errors.append(f"{signature.decode()} 0x{formid:08X} is malformed: {exc}")
+        if signature == b'SOUN':
+            errors.append(
+                f"SOUN 0x{formid:08X} exists; a scripted copy of the loop would play twice"
+            )
+
+    npc = payloads.get((b'NPC_', DORO_NPC_FORMID))
+    template = payloads.get((b'NPC_', DORO_AUDIO_TEMPLATE_FORMID))
+    sndr = payloads.get((b'SNDR', DORO_LOOP_SNDR_FORMID))
+    if npc is None or template is None or sndr is None:
+        return errors + ["Doro NPC / AudioTemplateDORO / loop SNDR record is missing"]
+
+    cscr = [value for signature, value in npc if signature == b'CSCR']
+    if cscr != [struct.pack('<I', DORO_AUDIO_TEMPLATE_FORMID)]:
+        errors.append(
+            f"Doro NPC CSCR={[value.hex() for value in cscr]}, "
+            f"expected AudioTemplateDORO 0x{DORO_AUDIO_TEMPLATE_FORMID:08X}"
+        )
+
+    loop_types = []
+    current_type = None
+    for signature, value in template:
+        if signature == b'CSDT':
+            current_type = struct.unpack('<I', value)[0]
+        elif signature == b'CSDI' and struct.unpack('<I', value)[0] == DORO_LOOP_SNDR_FORMID:
+            loop_types.append(current_type)
+    if loop_types != [CREATURE_SOUND_LOOP_TYPE]:
+        errors.append(
+            f"AudioTemplateDORO plays the loop SNDR as CSDT {loop_types}, "
+            f"expected exactly [{CREATURE_SOUND_LOOP_TYPE}]"
+        )
+
+    bnam = [value for signature, value in sndr if signature == b'BNAM']
+    if len(bnam) != 1 or len(bnam[0]) != 6:
+        errors.append(f"loop SNDR BNAM count/size is invalid: {[len(v) for v in bnam]}")
+    else:
+        attenuation = struct.unpack_from('<H', bnam[0], 4)[0]
+        if attenuation != LOOP_STATIC_ATTENUATION_CDB:
+            errors.append(
+                f"loop SNDR static attenuation={attenuation / 100:.2f} dB, "
+                f"expected {LOOP_STATIC_ATTENUATION_CDB / 100:.2f} dB"
+            )
+    return errors
+
+
 def validate_required_records(data: bytes) -> list[str]:
     """Validate actual custom record headers and reciprocal dialogue links."""
     try:
@@ -210,6 +287,8 @@ def validate_required_records(data: bytes) -> list[str]:
             f"CONT record count={type_counts[b'CONT']}, expected exactly 1"
         )
     exactly_one(b'CONT', DORO_STORAGE_CONT_FORMID, 'DoroHiddenStorage')
+
+    errors.extend(validate_loop_sound_source(data, entries))
 
     dialogue_links = (
         (DORO_REHIRE_BRANCH_FORMID, DORO_REHIRE_DIAL_FORMID, 'Recruit'),
@@ -399,12 +478,11 @@ def build_vmad_npc() -> bytes:
     name1 = b'DoroFollowerController'
     vmad += struct.pack('<H', len(name1)) + name1
     vmad += struct.pack('<B', 0)   # status
-    vmad += struct.pack('<H', 5)   # propertyCount = 5
+    vmad += struct.pack('<H', 4)   # propertyCount = 4
     vmad += build_object_property('DoroActiveFaction', DORO_ACTIVE_FACTION_FORMID)
     vmad += build_object_property('DoroWaitFaction', DORO_WAIT_FACTION_FORMID)
     vmad += build_object_property('CurrentFollowerFaction', CURRENT_FOLLOWER_FACTION_FORMID)
     vmad += build_object_property('DialogueFollower', FOLLOWER_QUEST_FORMID)
-    vmad += build_object_property('LoopAmbientSound', DORO_LOOP_SNDR_FORMID)
 
     # Script 2: "DoroAutoTeleport"
     name2 = b'DoroAutoTeleport'
@@ -1118,7 +1196,7 @@ def main():
         print("  경고: 루프 사운드 감쇠값 치환이 적용되지 않았습니다.")
         return False
     result = patched
-    print("  DORO 루프 사운드 Static Attenuation을 0.00 dB로 조정했습니다.")
+    print(f"  DORO 루프 사운드 Static Attenuation을 {LOOP_STATIC_ATTENUATION_CDB / 100:.2f} dB로 조정했습니다.")
 
     # ================================================================
     # Phase 4c: Update the TES4 header to match the assembled plugin
@@ -1236,7 +1314,6 @@ def main():
                             'DoroWaitFaction': DORO_WAIT_FACTION_FORMID,
                             'CurrentFollowerFaction': CURRENT_FOLLOWER_FACTION_FORMID,
                             'DialogueFollower': FOLLOWER_QUEST_FORMID,
-                            'LoopAmbientSound': DORO_LOOP_SNDR_FORMID,
                         },
                         'DoroAutoTeleport': {
                             'DoroActiveFaction': DORO_ACTIVE_FACTION_FORMID,

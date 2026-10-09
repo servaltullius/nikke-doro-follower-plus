@@ -22,8 +22,9 @@ Faction Property CurrentFollowerFaction Auto
 DialogueFollowerScript Property DialogueFollower Auto
 {기존 세이브의 바닐라 동물 팔로워 alias/슬롯을 안전하게 해제할 때 사용하는 퀘스트}
 
-Sound Property LoopAmbientSound Auto
-{도로롱 루프 효과음}
+; 루프 효과음은 스크립트가 재생하지 않는다. 도로롱 NPC가 CSCR로 상속하는 오디오 템플릿
+; (AudioTemplateDORO, CSDT 7 → SNDR DORO_SkeeverBreatheLP)을 엔진이 로드/언로드에 맞춰 재생한다.
+; 스크립트에서도 Play하면 같은 루프가 두 겹으로 들린다. 볼륨은 SNDR 정적 감쇠로 조절한다.
 
 float Property FollowCatchUpRadius = 120.0 Auto
 {플레이어와 너무 멀어지면 다시 따라붙는 반경}
@@ -50,11 +51,6 @@ float Property LoadRecoveryOffsetZ = 24.0 Auto
 float Property UnloadedTickInterval = 5.0 Auto
 {3D가 언로드된 동안 사용하는 느린 틱 주기. 언로드 중에도 틱을 유지해야
  MoveToIfUnloaded 기반 원거리 복귀가 동작한다.}
-
-; 구 세이브의 저장 필드 호환성을 위해 유지한다. 실제 재생 볼륨은 GetLoopAmbientVolume()이 결정한다.
-float LoopAmbientVolume = 0.70
-
-int LoopAmbientInstance = 0
 
 float TeleportDueTime = 0.0
 float HealDueTime = 0.0
@@ -165,39 +161,6 @@ Function RepairDueTimes(float now)
 
     if LoadRecoveryDueTime > now + GetMaxLoadRecoveryHorizon()
         LoadRecoveryDueTime = now
-    endif
-EndFunction
-
-Function EnsureLoopAmbient()
-    if LoopAmbientSound == None
-        return
-    endif
-
-    if !Self.Is3DLoaded()
-        return
-    endif
-
-    if LoopAmbientInstance != 0
-        ; 이미 재생 중이면 끊고 다시 틀지 않는다.
-        ; (OnLoad와 OnCellAttach가 연달아 오면 소리가 끊겨 들렸다.)
-        return
-    endif
-
-    LoopAmbientInstance = LoopAmbientSound.Play(Self)
-    if LoopAmbientInstance != 0
-        Sound.SetInstanceVolume(LoopAmbientInstance, GetLoopAmbientVolume())
-    endif
-EndFunction
-
-float Function GetLoopAmbientVolume()
-    {구 세이브에는 기존 1.0 값이 저장돼 있으므로 필드 초기값에 의존하지 않고 70%를 적용한다.}
-    return 0.70
-EndFunction
-
-Function StopLoopAmbient()
-    if LoopAmbientInstance != 0
-        Sound.StopInstance(LoopAmbientInstance)
-        LoopAmbientInstance = 0
     endif
 EndFunction
 
@@ -477,7 +440,6 @@ Function ApplyCurrentMode()
     Actor player = Game.GetPlayer()
 
     EnsureCharacterCollisionDisabled()
-    EnsureLoopAmbient()
     if !ResolveLegacyState(false)
         ; 구 상태를 완전하게 이전하지 못했거나 다른 시스템의 일반 alias가 도로롱을
         ; 소유하면 teammate/package와 커스텀 타이머를 모두 그대로 둔다.
@@ -632,18 +594,11 @@ Event OnInit()
 EndEvent
 
 Event OnLoad()
-    ; LoopAmbientInstance는 평범한 int 변수라 세이브에 저장되지만, 사운드 인스턴스 핸들은
-    ; 세이브를 다시 불러오면 무효해진다. 그대로 두면 EnsureLoopAmbient()의 중복재생 가드에
-    ; 걸려 루프음이 영영 나오지 않는다. 그래서 여기서만 핸들 수명을 리셋한다.
-    ; (OnCellAttach는 같은 세션 안의 연속 호출이므로 가드를 그대로 둔다.)
-    StopLoopAmbient()
-    EnsureLoopAmbient()
     ApplyCurrentMode()
     QueueLoadRecovery()
 EndEvent
 
 Event OnCellAttach()
-    EnsureLoopAmbient()
     ApplyCurrentMode()
     QueueLoadRecovery()
 EndEvent
@@ -729,6 +684,5 @@ EndEvent
 Event OnUnload()
     ; 여기서 UnregisterForUpdate()를 부르지 않는다.
     ; 언로드된 뒤에도 틱이 살아 있어야 플레이어에게서 뒤처졌을 때 복귀할 수 있다.
-    StopLoopAmbient()
     ScheduleNextTick(Utility.GetCurrentRealTime())
 EndEvent
