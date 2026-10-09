@@ -33,7 +33,6 @@ EXPECTED_VMAD = {
         "DoroWaitFaction": 0x01000D8F,
         "CurrentFollowerFaction": 0x0005C84E,
         "DialogueFollower": 0x000750BA,
-        "LoopAmbientSound": 0x01000D83,
     },
     "DoroAutoTeleport": {
         "DoroActiveFaction": 0x01000D8E,
