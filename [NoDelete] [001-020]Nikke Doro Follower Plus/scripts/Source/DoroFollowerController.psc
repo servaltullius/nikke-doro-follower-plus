@@ -55,6 +55,7 @@ float Property UnloadedTickInterval = 5.0 Auto
 float TeleportDueTime = 0.0
 float HealDueTime = 0.0
 float LoadRecoveryDueTime = 0.0
+float PassiveRefreshDueTime = 0.0
 
 float Function ClampFloat(float value, float low, float high)
     if value < low
@@ -138,6 +139,12 @@ float Function GetMaxLoadRecoveryHorizon()
     return 10.0
 EndFunction
 
+float Function GetPassiveRefreshInterval()
+    {틱에서 passive 설정을 다시 거는 안전망 주기. 상태 전환(OnLoad/OnCellAttach/명령)과
+     전투 시작(OnCombatStateChanged)은 즉시 적용하므로, 틱마다 반복할 필요가 없다.}
+    return 30.0
+EndFunction
+
 float Function GetFallbackInterval()
     {형제 스크립트를 얻지 못했을 때 due time을 밀어줄 간격.
      이 값이 없으면 due가 영원히 과거에 머물러 ScheduleTick의 하한 0.1초가
@@ -162,11 +169,15 @@ Function RepairDueTimes(float now)
     if LoadRecoveryDueTime > now + GetMaxLoadRecoveryHorizon()
         LoadRecoveryDueTime = now
     endif
+
+    if PassiveRefreshDueTime > now + GetPassiveRefreshInterval()
+        PassiveRefreshDueTime = now
+    endif
 EndFunction
 
 Function ApplyPassiveMode()
-    {passive 설정의 유일한 주체. 헬퍼 스크립트는 이 값들을 건드리지 않는다.}
-    EnsureCharacterCollisionDisabled()
+    {passive 설정의 유일한 주체. 헬퍼 스크립트는 이 값들을 건드리지 않는다.
+     충돌 해제는 호출자(ApplyCurrentMode, OnUpdate)가 먼저 적용한다.}
     Self.SetGhost(true)
     Self.SetPlayerTeammate(false, false)
     Self.SetActorValue("Aggression", 0.0)
@@ -513,11 +524,11 @@ Function PlaceNearPlayer(Actor player)
 
     if Self.Is3DLoaded()
         Self.MoveTo(player, 0.0, offsetY, offsetZ, false)
+        EnsureCharacterCollisionDisabled()
     else
+        ; 언로드 중에는 캐릭터 컨트롤러가 없다. 3D가 붙으면 OnLoad/OnCellAttach가 적용한다.
         Self.MoveToIfUnloaded(player, 0.0, offsetY, offsetZ)
     endif
-
-    EnsureCharacterCollisionDisabled()
 EndFunction
 
 bool Function RecoverFollowPosition()
@@ -607,8 +618,6 @@ Event OnUpdate()
     float now = Utility.GetCurrentRealTime()
     RepairDueTimes(now)
 
-    EnsureCharacterCollisionDisabled()
-
     if !ResolveLegacyState(false)
         StopTicking()
         return
@@ -621,23 +630,33 @@ Event OnUpdate()
     endif
 
     if IsFollowing()
-        ApplyPassiveMode()
-
         if !Self.Is3DLoaded()
             ; 언로드 상태에서는 거리 계산이 성립하지 않으므로 곧바로 플레이어 곁으로 옮긴다.
             ; 예전에는 OnUnload에서 타이머를 꺼버려 이 경로에 도달할 수 없었다.
             ;
             ; placedThisTick 검사가 없으면 로드 복구가 발동한 틱에서 재배치가 두 번 일어난다.
             ; MoveToIfUnloaded는 3D를 동기적으로 붙이지 않으므로 위에서 옮긴 직후에도
-            ; !Is3DLoaded()가 여전히 참이라, PlaceNearPlayer와 ApplyCurrentMode가 중복 실행된다.
+            ; !Is3DLoaded()가 여전히 참이라, PlaceNearPlayer가 중복 실행된다.
+            ;
+            ; 여기서는 위치만 옮긴다. 3D가 붙으면 OnLoad/OnCellAttach가 ApplyCurrentMode()로
+            ; passive·팔로우·충돌 설정을 한 번에 적용하므로 언로드 중 매 틱 반복할 필요가 없다.
             if !placedThisTick
                 Actor player = Game.GetPlayer()
                 if player != None
                     PlaceNearPlayer(player)
-                    ApplyCurrentMode()
                 endif
             endif
         else
+            ; 캐릭터 컨트롤러는 MoveTo 등으로 이벤트 없이 다시 만들어질 수 있어 매 틱 재적용한다.
+            EnsureCharacterCollisionDisabled()
+
+            ; passive 설정은 외부 요인으로 풀렸을 때를 위한 안전망으로만 주기적으로 다시 건다.
+            ; 전투 상태에 남아 있으면 OnCombatStateChanged를 놓쳤을 수 있으므로 즉시 다시 건다.
+            if now >= PassiveRefreshDueTime || Self.IsInCombat()
+                ApplyPassiveMode()
+                PassiveRefreshDueTime = now + GetPassiveRefreshInterval()
+            endif
+
             ; due time은 모듈을 얻지 못했을 때도 반드시 전진시킨다.
             ; 그러지 않으면 ScheduleNextTick()이 매번 음수 delay를 계산하고
             ; ScheduleTick()의 하한 0.1초에 걸려 초당 10회 틱이 영구화된다.
