@@ -158,7 +158,7 @@ def main() -> int:
             "텔레포트/힐/로드복구가 전부 멈춥니다."
         )
 
-    for field in ("TeleportDueTime", "HealDueTime", "LoadRecoveryDueTime"):
+    for field in ("TeleportDueTime", "HealDueTime", "LoadRecoveryDueTime", "PassiveRefreshDueTime"):
         if field not in repair:
             failures.append(f"RepairDueTimes: {field} 를 복구하지 않습니다")
 
