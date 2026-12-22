@@ -8,7 +8,8 @@ Starts from the original backup and applies all modifications:
 4. Remove Doro-specific INFOs from vanilla DialogueFollower topics
 5. Add Doro-only recruit / wait / resume / dismiss / stash / actor inventory dialogue branches
 6. Add hidden storage CONT 0x01000D87 and custom state FACT records
-7. Point the loop SNDR at the _LP wavs and set its static attenuation to 70% volume
+7. Add heal-pose / tired / tireless state FACT records and the rest-toggle dialogue branches
+8. Point the loop SNDR at the _LP wavs and set its static attenuation to 70% volume
 """
 
 import os
@@ -44,6 +45,15 @@ DORO_DISMISS_INFO_FORMID = 0x01000D9B
 DORO_STORAGE_BRANCH_FORMID = 0x01000D9C
 DORO_STORAGE_DIAL_FORMID = 0x01000D9D
 DORO_STORAGE_INFO_FORMID = 0x01000D9E
+DORO_CHEER_FACTION_FORMID = 0x01000D9F
+DORO_TIRED_FACTION_FORMID = 0x01000DA0
+DORO_TIRELESS_FACTION_FORMID = 0x01000DA1
+DORO_TIRELESS_BRANCH_FORMID = 0x01000DA2
+DORO_TIRELESS_DIAL_FORMID = 0x01000DA3
+DORO_TIRELESS_INFO_FORMID = 0x01000DA4
+DORO_REST_BRANCH_FORMID = 0x01000DA5
+DORO_REST_DIAL_FORMID = 0x01000DA6
+DORO_REST_INFO_FORMID = 0x01000DA7
 DORO_LOOP_SNDR_FORMID = 0x01000D83
 # The loop is played by the engine through Doro's inherited audio template
 # (NPC_ CSCR -> AudioTemplateDORO CSDT 7 -> SNDR), exactly like vanilla
@@ -52,6 +62,7 @@ DORO_AUDIO_TEMPLATE_FORMID = 0x01000D85
 CREATURE_SOUND_LOOP_TYPE = 7
 CURRENT_FOLLOWER_FACTION_FORMID = 0x0005C84E
 FOLLOWER_QUEST_FORMID = 0x000750BA
+DRINK_SOUND_FORMID = 0x000B6435  # Skyrim.esm ITMPotionUse
 DORO_QUEST_FORMID = 0x01000810
 DORO_RACE_FORMID = 0x01000004
 ORIG_LOOP_PATH_1 = b'Data\\Sound\\FX\\DORO_Voice01.wav\x00'
@@ -273,6 +284,9 @@ def validate_required_records(data: bytes) -> list[str]:
     expected_factions = (
         (DORO_ACTIVE_FACTION_FORMID, 'DoroActiveFaction'),
         (DORO_WAIT_FACTION_FORMID, 'DoroWaitFaction'),
+        (DORO_CHEER_FACTION_FORMID, 'DoroCheerFaction'),
+        (DORO_TIRED_FACTION_FORMID, 'DoroTiredFaction'),
+        (DORO_TIRELESS_FACTION_FORMID, 'DoroTirelessFaction'),
     )
     if type_counts[b'FACT'] != len(expected_factions):
         errors.append(
@@ -300,6 +314,8 @@ def validate_required_records(data: bytes) -> list[str]:
             DORO_ACTOR_INV_DIAL_FORMID,
             'ActorInventory',
         ),
+        (DORO_TIRELESS_BRANCH_FORMID, DORO_TIRELESS_DIAL_FORMID, 'Tireless'),
+        (DORO_REST_BRANCH_FORMID, DORO_REST_DIAL_FORMID, 'Rest'),
         (DORO_DISMISS_BRANCH_FORMID, DORO_DISMISS_DIAL_FORMID, 'Dismiss'),
     )
     if type_counts[b'DLBR'] != len(dialogue_links):
@@ -496,9 +512,13 @@ def build_vmad_npc() -> bytes:
     name3 = b'DoroHealer'
     vmad += struct.pack('<H', len(name3)) + name3
     vmad += struct.pack('<B', 0)   # status
-    vmad += struct.pack('<H', 2)   # propertyCount = 2
+    vmad += struct.pack('<H', 6)   # propertyCount = 6
     vmad += build_object_property('DoroActiveFaction', DORO_ACTIVE_FACTION_FORMID)
     vmad += build_object_property('DoroWaitFaction', DORO_WAIT_FACTION_FORMID)
+    vmad += build_object_property('DoroCheerFaction', DORO_CHEER_FACTION_FORMID)
+    vmad += build_object_property('DoroTiredFaction', DORO_TIRED_FACTION_FORMID)
+    vmad += build_object_property('DoroTirelessFaction', DORO_TIRELESS_FACTION_FORMID)
+    vmad += build_object_property('DrinkSound', DRINK_SOUND_FORMID)
 
     # Script 4: "DoroStorageKeeper"
     name4 = b'DoroStorageKeeper'
@@ -595,6 +615,10 @@ def build_wait_condition(is_waiting: bool) -> bytes:
     return build_condition(0x47, 1.0 if is_waiting else 0.0, DORO_WAIT_FACTION_FORMID)
 
 
+def build_tireless_condition(is_tireless: bool) -> bytes:
+    return build_condition(0x47, 1.0 if is_tireless else 0.0, DORO_TIRELESS_FACTION_FORMID)
+
+
 def build_storage_container_record() -> bytes:
     """Build CONT record data for Doro's hidden storage."""
     data = b''
@@ -631,6 +655,9 @@ def build_fact_grup() -> bytes:
     for formid, edid, full_text in [
         (DORO_ACTIVE_FACTION_FORMID, 'DoroActiveFaction', '도로롱 동행 상태'),
         (DORO_WAIT_FACTION_FORMID, 'DoroWaitFaction', '도로롱 대기 상태'),
+        (DORO_CHEER_FACTION_FORMID, 'DoroCheerFaction', '도로롱 치유 포즈'),
+        (DORO_TIRED_FACTION_FORMID, 'DoroTiredFaction', '도로롱 지친 상태'),
+        (DORO_TIRELESS_FACTION_FORMID, 'DoroTirelessFaction', '도로롱 쉬지 않기'),
     ]:
         record_data = build_faction_record_data(edid, full_text)
         record = build_record_header('FACT', len(record_data), 0, formid, internal_ver=44) + record_data
@@ -1014,6 +1041,8 @@ def main():
     active_conditions = [build_get_is_doro_condition(), build_active_condition(True)]
     wait_conditions = [build_get_is_doro_condition(), build_active_condition(True), build_wait_condition(False)]
     resume_conditions = [build_get_is_doro_condition(), build_active_condition(True), build_wait_condition(True)]
+    tireless_conditions = [*active_conditions, build_tireless_condition(False)]
+    rest_conditions = [*active_conditions, build_tireless_condition(True)]
 
     custom_topics = [
         {
@@ -1065,6 +1094,26 @@ def main():
             'prompt_text': '소지품 좀 볼게, 도로롱.',
             'script_name': 'DoroOpenActorInventory',
             'conditions': active_conditions,
+        },
+        {
+            'branch_formid': DORO_TIRELESS_BRANCH_FORMID,
+            'dial_formid': DORO_TIRELESS_DIAL_FORMID,
+            'info_formid': DORO_TIRELESS_INFO_FORMID,
+            'branch_edid': 'DoroTirelessBranch',
+            'dial_edid': 'DoroTirelessTopic',
+            'prompt_text': '쉬지 말고 계속 치유해 줘, 도로롱.',
+            'script_name': 'DoroCommandToggleRest',
+            'conditions': tireless_conditions,
+        },
+        {
+            'branch_formid': DORO_REST_BRANCH_FORMID,
+            'dial_formid': DORO_REST_DIAL_FORMID,
+            'info_formid': DORO_REST_INFO_FORMID,
+            'branch_edid': 'DoroRestBranch',
+            'dial_edid': 'DoroRestTopic',
+            'prompt_text': '이제 지치면 쉬어도 돼, 도로롱.',
+            'script_name': 'DoroCommandToggleRest',
+            'conditions': rest_conditions,
         },
         {
             'branch_formid': DORO_DISMISS_BRANCH_FORMID,
@@ -1322,6 +1371,10 @@ def main():
                         'DoroHealer': {
                             'DoroActiveFaction': DORO_ACTIVE_FACTION_FORMID,
                             'DoroWaitFaction': DORO_WAIT_FACTION_FORMID,
+                            'DoroCheerFaction': DORO_CHEER_FACTION_FORMID,
+                            'DoroTiredFaction': DORO_TIRED_FACTION_FORMID,
+                            'DoroTirelessFaction': DORO_TIRELESS_FACTION_FORMID,
+                            'DrinkSound': DRINK_SOUND_FORMID,
                         },
                         'DoroStorageKeeper': {
                             'StorageContainerBase': DORO_STORAGE_CONT_FORMID,
@@ -1412,7 +1465,7 @@ def main():
         for error in required_record_errors:
             print(f"    {error}")
         return False
-    print("  FACT 2개 / CONT 1개 / DLBR 6개와 양방향 DIAL 연결 확인 OK!")
+    print("  FACT 5개 / CONT 1개 / DLBR 8개와 양방향 DIAL 연결 확인 OK!")
 
     # Preserve the last valid ESP until the fully written replacement is durable.
     temp_output_path = None

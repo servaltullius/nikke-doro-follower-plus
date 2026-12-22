@@ -1,7 +1,8 @@
 {
   "name": "Doro",
-  "description": "도로롱(AE_StellarBlade_Doro.esp 0x800)에게만 적용합니다.",
+  "description": "도로롱의 기본 동작입니다.",
   "priority": 2000000,
+  "interruptible": true,
   "conditions": [
     {
       "condition": "IsActorBase",
