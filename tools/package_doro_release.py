@@ -10,6 +10,8 @@ import re
 import sys
 import zipfile
 
+from doro_native.manifest import find_mismatches
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MOD_ROOT = ROOT / "[NoDelete] [001-020]Nikke Doro Follower Plus"
@@ -38,6 +40,51 @@ PAPYRUS_STEMS = (
 
 UTF8_BOM = b"\xef\xbb\xbf"
 
+OAR_MOD_DIR = (
+    "Meshes/actors/skeever/animations/OpenAnimationReplacer/NikkeDoroFollowerPlus"
+)
+OAR_CLIP_DIR = f"{OAR_MOD_DIR}/Doro"
+NATIVE_BODY = "Meshes/SB_Doro/EMBody.nif"
+
+# 도로롱 메시는 바닐라 스키버 동작을 그대로 받으면 찢어진다. 스키버의 동작 35개가 모두 있어야 한다.
+SKEEVER_CLIPS = (
+    "aggrowarning1",
+    "attack1",
+    "attack2",
+    "attackpowerforward",
+    "attackpowerforward_large",
+    "attackpowerforward_medium",
+    "attackpowerforward_short",
+    "combatidle",
+    "getupleft",
+    "getupright",
+    "idlecombat1",
+    "mt_idle",
+    "recoil",
+    "runforward",
+    "runforwardl",
+    "runforwardr",
+    "staggerbacklarge",
+    "staggerbacksmall",
+    "staggerforward",
+    "staggerleft",
+    "staggerright",
+    "swimforward",
+    "trotforward",
+    "trotforwardl",
+    "trotforwardr",
+    "turncannedl180",
+    "turncannedl90",
+    "turncannedr180",
+    "turncannedr90",
+    "turnloopingl",
+    "turnloopingr",
+    "walkbackward",
+    "walkforward",
+    "walkforwardl",
+    "walkforwardr",
+)
+
 PACKAGE_ENTRIES = (
     "AE_StellarBlade_Doro.esp",
     "scripts/DoroAutoTeleport.pex",
@@ -59,6 +106,9 @@ PACKAGE_ENTRIES = (
     "Sound/FX/DORO_V002_LP.wav",
     "Textures/SB_Doro/CH_NPC_Dororog_A.dds",
     "SKSE/Plugins/DoroCollision.dll",
+    f"{OAR_MOD_DIR}/config.json",
+    f"{OAR_CLIP_DIR}/config.json",
+    *(f"{OAR_CLIP_DIR}/{clip}.hkx" for clip in SKEEVER_CLIPS),
 )
 
 
@@ -154,9 +204,22 @@ def verify_esp_build() -> None:
         )
 
 
+def native_mismatches(mod_root: Path) -> list[str]:
+    """몸 메시와 OAR 동작이 tools/build_doro_native.py가 검증한 결과 그대로인지 본다."""
+    names = [NATIVE_BODY, *(name for name in PACKAGE_ENTRIES if name.startswith(OAR_MOD_DIR))]
+    return find_mismatches(mod_root, names)
+
+
+def verify_native_build() -> None:
+    problems = native_mismatches(MOD_ROOT)
+    if problems:
+        raise RuntimeError("native Doro assets differ from the build:\n" + "\n".join(problems))
+
+
 def build_archive(output_path: Path, replace: bool = False) -> None:
     verify_papyrus_build()
     verify_esp_build()
+    verify_native_build()
 
     missing = [
         relative

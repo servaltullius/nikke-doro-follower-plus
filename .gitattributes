@@ -11,6 +11,7 @@ VERSION text eol=lf
 *.esp binary
 *.pex binary
 *.nif binary
+*.hkx binary
 *.dds binary
 *.wav binary
 *.seq binary
