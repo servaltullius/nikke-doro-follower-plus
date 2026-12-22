@@ -196,6 +196,12 @@ bool Function EnsureCharacterCollisionDisabled()
     return DoroCollision.SetCharacterCollisionDisabled(Self, true)
 EndFunction
 
+bool Function EnsureRaisedLimbs()
+    {만세나 달리기에서 손발이 원본 동작만큼 올라가게 한다. 3D가 다시 만들어지면 풀리므로
+     충돌 해제와 함께 재적용한다. false면 발 맞춤이 아직 준비되지 않은 것이며 다음 틱에서 다시 시도한다.}
+    return DoroCollision.LiftFootIkHeightLimit(Self)
+EndFunction
+
 Function ClearPassiveMode()
     Self.SetGhost(false)
     Self.SetPlayerTeammate(false, false)
@@ -451,6 +457,7 @@ Function ApplyCurrentMode()
     Actor player = Game.GetPlayer()
 
     EnsureCharacterCollisionDisabled()
+    EnsureRaisedLimbs()
     if !ResolveLegacyState(false)
         ; 구 상태를 완전하게 이전하지 못했거나 다른 시스템의 일반 alias가 도로롱을
         ; 소유하면 teammate/package와 커스텀 타이머를 모두 그대로 둔다.
@@ -679,6 +686,9 @@ Event OnUpdate()
                     TeleportDueTime = now + GetFallbackInterval()
                 endif
             endif
+
+            ; 발 맞춤도 같은 이유로 매 틱 재적용한다. 위의 텔레포트가 다시 만들 수 있어 치유 직전에 한다.
+            EnsureRaisedLimbs()
 
             if now >= HealDueTime
                 DoroHealer healerModule = GetHealerModule()

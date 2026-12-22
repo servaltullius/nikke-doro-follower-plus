@@ -8,7 +8,8 @@ Papyrus 네이티브 호출은 대부분 메인 스레드를 기다리므로, �
 지켜야 할 구조:
 1. 언로드 분기는 위치만 옮긴다. 3D가 붙으면 OnLoad/OnCellAttach의 ApplyCurrentMode()가
    설정을 적용한다.
-2. 로드 분기는 충돌 해제만 매 틱 재적용한다. 캐릭터 컨트롤러가 이벤트 없이 다시 만들어질 수 있다.
+2. 로드 분기는 충돌 해제와 손발 높이 한계 해제만 매 틱 재적용한다. 캐릭터 컨트롤러와 발 맞춤이
+   이벤트 없이 다시 만들어질 수 있다.
 3. passive 설정은 PassiveRefreshDueTime 주기 또는 전투 상태일 때만 다시 건다. 그 due도
    RepairDueTimes()가 이전 세션 값을 보정해야 한다.
 4. 충돌 해제가 빠지지 않도록 ApplyCurrentMode()는 ApplyPassiveMode() 전에 직접 적용하고,
@@ -29,6 +30,7 @@ from check_doro_tick_robustness import (  # noqa: E402
 )
 
 ENSURE = "EnsureCharacterCollisionDisabled()"
+ENSURE_LIMBS = "EnsureRaisedLimbs()"
 PASSIVE_GUARD = "now >= PassiveRefreshDueTime || Self.IsInCombat()"
 
 
@@ -43,13 +45,14 @@ def main() -> int:
     try:
         on_update = function_body(code, "Event OnUpdate()")
         unloaded, loaded = if_else_branches(on_update, "!Self.Is3DLoaded()")
-        for call in ("ApplyCurrentMode()", "ApplyPassiveMode()", ENSURE):
+        for call in ("ApplyCurrentMode()", "ApplyPassiveMode()", ENSURE, ENSURE_LIMBS):
             check(
                 call not in unloaded,
                 f"OnUpdate 언로드 분기가 {call}를 매 틱 반복합니다 (OnLoad/OnCellAttach가 담당)",
             )
         check("PlaceNearPlayer(player)" in unloaded, "OnUpdate 언로드 분기가 위치 복귀를 하지 않습니다")
         check(ENSURE in loaded, "OnUpdate 로드 분기가 충돌 해제를 매 틱 재적용하지 않습니다")
+        check(ENSURE_LIMBS in loaded, "OnUpdate 로드 분기가 손발 높이 한계 해제를 매 틱 재적용하지 않습니다")
 
         check(
             on_update.count("ApplyPassiveMode()") == 1,
@@ -87,6 +90,8 @@ def main() -> int:
         "ApplyCurrentMode()가 ApplyPassiveMode() 전에 충돌 해제를 적용하지 않습니다",
     )
 
+    check(ENSURE_LIMBS in apply_mode, "ApplyCurrentMode()가 손발 높이 한계를 해제하지 않습니다")
+
     try:
         place = function_body(code, "Function PlaceNearPlayer(Actor player)")
         place_loaded, place_unloaded = if_else_branches(place, "Self.Is3DLoaded()")
@@ -103,7 +108,7 @@ def main() -> int:
             print(f"FAIL: {failure}")
         return 1
 
-    print("OK: 언로드 틱은 위치만, 로드 틱은 충돌 해제만 매번, passive는 주기/전투 시에만 재적용")
+    print("OK: 언로드 틱은 위치만, 로드 틱은 충돌과 손발 높이 한계 해제만 매번, passive는 주기/전투 시에만 재적용")
     return 0
 
 

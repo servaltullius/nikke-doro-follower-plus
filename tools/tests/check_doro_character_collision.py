@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the Doro-only character-collision runtime contract."""
+"""Verify the Doro-only contracts of the native plugin: character collision and foot IK height."""
 
 from pathlib import Path
 
@@ -36,12 +36,37 @@ def main() -> None:
     require(native, "RELOCATION_ID(36359, 37350)", "movement hook relocation")
     require(native, "REL::VariantOffset{ 0xF0, 0xFB, 0x0 }", "SE/AE movement hook offsets")
 
+    # The vtables guard the solver layout. The update lock is taken first, so its offset
+    # has to be right on every supported build.
+    require(native, "HasVTable(object, RE::VTABLE_hkbFootIkDriver[0])", "foot IK driver guard")
+    require(
+        native,
+        "HasVTable(leg.solver, RE::VTABLE_hkaFootPlacementIkSolver[0])",
+        "foot IK solver guard",
+    )
+    require(
+        native,
+        "leg.solver->maxAnkleHeight = std::numeric_limits<float>::max();",
+        "foot IK height write",
+    )
+    # CommonLibSSE's accessor points at a graph pointer on 1.6.629 and later. Taking
+    # that as the lock freezes the game as soon as Doro loads.
+    require(
+        native,
+        "SKSE::RUNTIME_SSE_1_6_629, manager.get(), 0x98, 0xA0)",
+        "versioned graph update lock",
+    )
+    if "GetRuntimeData().updateLock" in native:
+        raise AssertionError("graph update lock uses the CommonLibSSE accessor that is wrong on 1.6.629+")
+    require(native, '"LiftFootIkHeightLimit"sv', "foot IK registration")
+    require(controller, "DoroCollision.LiftFootIkHeightLimit(Self)", "Doro-only foot IK call")
+
     require(controller, "EnsureCharacterCollisionDisabled()", "controller helper")
     require(controller, "Event OnCellAttach()", "cell attach retry")
     require(controller, "Event OnUpdate()", "periodic retry")
     require(teleport, "DoroCollision.SetCharacterCollisionDisabled(Self, true)", "teleport retry")
 
-    print("PASS: player/Doro movement collision is selectively suppressed and restored")
+    print("PASS: player/Doro collision and the foot IK height limit are changed for Doro only")
 
 
 if __name__ == "__main__":
