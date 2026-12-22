@@ -32,7 +32,7 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 ### 도로롱의 치유
 
 - 체력이 75% 이하이고 도로롱이 가까이 있으면, 도로롱이 두 발로 일어서고 잠시 뒤부터 3초마다 치유합니다. 한 번에 최대 체력의 15%(30~60)를 회복합니다.
-- 여섯 번 치유하면 지쳐서 엎드립니다. 지친 채로 따라올 때는 네발로 걷고, 멈추면 엎드립니다. 1분쯤 쉬면 다시 일어나고, 2분이면 기운이 다 찹니다. 게임에서 한 시간을 자거나 기다려도 다 찹니다.
+- 여섯 번 치유하면 지쳐서 엎드립니다. 지친 채로 따라올 때는 네발로 걷고, 멈추면 엎드립니다. 1분쯤 쉬면 다시 일어나고, 2분이면 기운이 다 찹니다. 게임에서 한 시간을 자거나 기다려도 다 찹니다. 쉬는 중에 대기나 해산을 시켜도 남은 휴식은 그대로입니다.
 - 도로롱의 **소지품**에 음식을 넣어 두면 지쳤을 때 하나를 꺼내 먹고 바로 기운을 되찾습니다. 술과 물약은 먹지 않습니다. 맡겨 둔 **보관함**의 음식은 건드리지 않습니다.
 - 예전처럼 쉬지 않고 치유하게 하려면 "쉬지 말고 계속 치유해 줘, 도로롱."을 고릅니다. "이제 지치면 쉬어도 돼, 도로롱."으로 되돌립니다.
 
@@ -51,7 +51,7 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 - `rebuild_doro_esp.py`: `AE_StellarBlade_Doro.esp.bak`에서 현재 ESP 재생성
 - `fix_doro_nif.py`: 도로롱 머리 NIF의 골격 이름 보정 도구
 - `tools/stage_doro_papyrus.py`: Papyrus 소스 11개를 UTF-8 BOM 형식으로 컴파일 입력에 동기화
-- `skse/DoroCollision/`: 도로롱의 캐릭터 간 충돌만 끄는 CommonLibSSE-NG 플러그인
+- `skse/DoroCollision/`: 도로롱의 캐릭터 간 충돌을 끄고, 발 맞춤이 도로롱의 손발을 끌어내리지 않게 하는 CommonLibSSE-NG 플러그인
 - `tools/build_doro_native.py`, `tools/doro_native/`: 원본 모델과 동작으로 `EMBody.nif`와 OAR 동작(기본 35개, 치유 포즈 20개, 지친 자세 4개)을 만드는 도구
 - `tools/tests/check_doro_*.py`: 소스, ESP, 동작 파일 회귀 검사
 - `tools/package_doro_release.py`: `VERSION`에 맞춘 84파일 MO2 ZIP 생성 및 무결성 확인

@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <string_view>
 
 #include <RE/Skyrim.h>
@@ -14,7 +15,7 @@
 using namespace std::literals;
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 1, 1, 4, 0 },
+	.Version = REL::Version{ 1, 3, 0, 0 },
 	.Name = "DoroCollision"sv,
 	.Author = ""sv,
 	.SupportEmail = ""sv,
@@ -54,6 +55,71 @@ namespace
 		}
 
 		return true;
+	}
+
+	// Havok 2010.2 classes that CommonLibSSE leaves opaque. The offsets come from
+	// their constructors and the foot placement solve, which are identical in
+	// SkyrimSE 1.5.97 and 1.6.1170.
+	struct FootPlacementSolver
+	{
+		std::byte pad00[0x6C];
+		float maxAnkleHeight;  // 6C - model space, already multiplied by the actor scale
+	};
+	static_assert(offsetof(FootPlacementSolver, maxAnkleHeight) == 0x6C);
+
+	struct FootIkLeg
+	{
+		std::byte pad00[0x20];
+		FootPlacementSolver* solver;  // 20
+		std::byte pad28[0x8];
+	};
+	static_assert(sizeof(FootIkLeg) == 0x30);
+
+	struct FootIkDriver
+	{
+		std::byte pad00[0x10];
+		RE::hkArray<FootIkLeg> legs;  // 10
+	};
+	static_assert(offsetof(FootIkDriver, legs) == 0x10);
+
+	bool HasVTable(const void* a_object, const REL::VariantID& a_vtable)
+	{
+		return a_object && *static_cast<const std::uintptr_t*>(a_object) == a_vtable.address();
+	}
+
+	// The skeever's foot IK pulls every ankle down to a low maximum height, which
+	// flattens Doro's raised hands and feet. Each actor has its own solvers, so
+	// lifting the limit here leaves the other skeevers alone. Returns false until
+	// the game has created the solvers for the current animation graph.
+	bool LiftFootIkHeightLimit(RE::StaticFunctionTag*, RE::Actor* a_actor)
+	{
+		RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+		if (!a_actor || !a_actor->GetAnimationGraphManager(manager) || !manager) {
+			return false;
+		}
+
+		// CommonLibSSE's GetRuntimeData() keeps the old offset on 1.6.629 and later,
+		// where 0x98 holds a graph pointer. Locking that would never return.
+		auto& updateLock = REL::RelocateMemberIfNewer<RE::BSSpinLock>(
+			SKSE::RUNTIME_SSE_1_6_629, manager.get(), 0x98, 0xA0);
+
+		bool lifted = false;
+		RE::BSSpinLockGuard lock(updateLock);
+		for (const auto& graph : manager->graphs) {
+			auto* object = graph ? graph->characterInstance.footIkDriver.get() : nullptr;
+			if (!HasVTable(object, RE::VTABLE_hkbFootIkDriver[0])) {
+				continue;
+			}
+
+			for (auto& leg : reinterpret_cast<FootIkDriver*>(object)->legs) {
+				if (HasVTable(leg.solver, RE::VTABLE_hkaFootPlacementIkSolver[0])) {
+					leg.solver->maxAnkleHeight = std::numeric_limits<float>::max();
+					lifted = true;
+				}
+			}
+		}
+
+		return lifted;
 	}
 
 	bool IsDoroCollisionObject(RE::hkpRigidBody* a_collisionObject)
@@ -131,6 +197,10 @@ namespace
 			"SetCharacterCollisionDisabled"sv,
 			"DoroCollision"sv,
 			SetCharacterCollisionDisabled);
+		a_vm->RegisterFunction(
+			"LiftFootIkHeightLimit"sv,
+			"DoroCollision"sv,
+			LiftFootIkHeightLimit);
 		return true;
 	}
 
@@ -174,7 +244,7 @@ namespace
 
 		PlayerMovementHook::Install();
 		SKSE::log::info(
-			"DoroCollision: player/Doro movement hook installed for base {:08X} (build 2).",
+			"DoroCollision: player/Doro movement hook installed for base {:08X}.",
 			g_doroBase->GetFormID());
 	}
 }
@@ -197,6 +267,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		return false;
 	}
 
-	SKSE::log::info("DoroCollision: loaded (build 2), waiting for game data.");
+	SKSE::log::info("DoroCollision: loaded, waiting for game data.");
 	return true;
 }

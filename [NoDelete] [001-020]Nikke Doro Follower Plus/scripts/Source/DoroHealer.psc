@@ -74,6 +74,9 @@ float Fatigue = 0.0
 float LastRestRealTime = 0.0
 float LastRestGameTime = 0.0
 
+; 지친 뒤 충분히 쉴 때까지 참이다. 대기나 해산으로 엎드린 자세를 풀어도 남은 휴식은 이어진다.
+bool NeedsRest = false
+
 float Function ClampFloat(float value, float low, float high)
     if value < low
         return low
@@ -129,12 +132,6 @@ Function SetMembership(Faction poseFaction, bool member)
     endif
 EndFunction
 
-Function SetCheering(bool cheering)
-    {스키버 골격의 발 맞춤은 앞발을 바닥으로 당긴다. 만세하는 팔이 끌려 내려오지 않게 서 있는 동안 끈다.}
-    SetMembership(DoroCheerFaction, cheering)
-    Self.SetAnimationVariableBool("bFootIKEnable", !cheering)
-EndFunction
-
 Function SetTireless(bool tireless)
     {대화에서 호출된다. 지쳐 있었다면 다음 검사에서 바로 일어난다.}
     SetMembership(DoroTirelessFaction, tireless)
@@ -146,8 +143,8 @@ Function SetTireless(bool tireless)
 EndFunction
 
 Function EndPoses()
-    {대기나 해산처럼 치유 검사가 멈추는 상태로 갈 때 자세를 되돌린다. 피로는 남겨 두고 시간으로 푼다.}
-    SetCheering(false)
+    {대기나 해산처럼 치유 검사가 멈추는 상태로 갈 때 자세를 되돌린다. 피로와 남은 휴식은 그대로 두고 시간으로 푼다.}
+    SetMembership(DoroCheerFaction, false)
     SetMembership(DoroTiredFaction, false)
 EndFunction
 
@@ -282,7 +279,8 @@ EndFunction
 
 Function HealPlayer(Actor player, float now)
     float healAmount = GetHealAmount(player, player.GetActorValuePercentage("Health"))
-    if healAmount <= 0.0
+    ; 치유량을 재는 동안 대기나 해산 명령이 끼어들었으면 치유하지 않는다.
+    if healAmount <= 0.0 || !IsActiveFollower()
         return
     endif
 
@@ -299,30 +297,29 @@ Function HealPlayer(Actor player, float now)
 EndFunction
 
 Function UpdateHealing(float now)
-    if IsTired()
+    if NeedsRest || IsTired()
         if !IsRested()
+            SetMembership(DoroTiredFaction, true)
             return
         endif
+        NeedsRest = false
         SetMembership(DoroTiredFaction, false)
     elseif !IsTireless() && Fatigue >= GetHealsUntilTired()
-        SetCheering(false)
+        NeedsRest = true
+        SetMembership(DoroCheerFaction, false)
         SetMembership(DoroTiredFaction, true)
         Debug.Notification("도로롱이 지쳐서 엎드려 쉽니다.")
         return
     endif
 
     Actor player = Game.GetPlayer()
-    bool wasCheering = IsCheering()
     if !NeedsHealing(player)
-        if wasCheering
-            SetCheering(false)
-        endif
+        SetMembership(DoroCheerFaction, false)
         return
     endif
 
-    ; 서 있는 동안 3D가 다시 만들어지면 발 맞춤이 켜진 채로 시작하므로 검사할 때마다 다시 끈다
-    SetCheering(true)
-    if !wasCheering
+    if !IsCheering()
+        SetMembership(DoroCheerFaction, true)
         float poseReady = now + ClampFloat(CheerLeadTime, 0.1, GetHealCooldown())
         if HealReadyTime < poseReady
             HealReadyTime = poseReady

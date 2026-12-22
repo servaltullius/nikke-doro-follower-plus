@@ -5,7 +5,8 @@ DoroHealer.psc를 파이썬으로 옮겨 가상 시간으로 돌린다(papyrus_s
 2. 여섯 번 치유하면 엎드려 쉬고, 절반이 풀리면 다시 일어난다
 3. 지쳤을 때 소지품의 음식 하나만 먹고 바로 회복한다. 술과 독약은 먹지 않는다
 4. 쉬지 않기로 바꾸면 지치지 않고, 지쳐 있었다면 바로 일어난다
-5. 대기나 해산으로 틱이 멈추면 어떤 순간에 명령이 와도 자세가 남지 않는다
+5. 대기나 해산으로 틱이 멈추면 어떤 순간에 명령이 와도 자세가 남거나 치유가 들어가지 않는다.
+   지친 채 대기나 해산을 거쳐도 남은 휴식은 그대로다
 6. 게임을 다시 켜 실제 시간이 0으로 돌아가도 치유가 멈추지 않는다
 그리고 상태 팩션이 ESP, 대화 조건, OAR 설정에서 같은 레코드를 가리키는지 대조한다.
 """
@@ -51,7 +52,7 @@ class World:
         self.real, self.game, self.health = 100.0, 1.0, health
         self.factions, self.items, self.heals = {ACTIVE}, [], []
         self.distance, self.notices, self.on_join = 100.0, [], lambda faction, joined: None
-        self.foot_ik = True
+        self.on_measure = lambda: None
         self.script = load_script(
             "DoroHealer.psc",
             {"Self": self, "Utility": self, "Game": self, "Debug": self},
@@ -72,10 +73,6 @@ class World:
     def RemoveFromFaction(self, faction): self.factions.discard(faction)
     def GetDistance(self, other): return self.distance
 
-    def SetAnimationVariableBool(self, name, value):
-        assert name == "bFootIKEnable"
-        self.foot_ik = value
-
     def IsInCombat(self): return False
     def GetNumItems(self): return len(self.items)
     def GetNthForm(self, index): return self.items[index]
@@ -90,12 +87,20 @@ class World:
 
     # 플레이어
     def GetActorValuePercentage(self, name): return self.health
-    def GetActorValue(self, name): return self.health * 300
+
+    def GetActorValue(self, name):
+        self.on_measure()
+        return self.health * 300
 
     def RestoreActorValue(self, name, amount):
         assert CHEER in self.factions, "서 있지 않은데 치유했습니다"
-        assert not self.foot_ik, "발 맞춤이 켜져 있어 만세하는 팔이 바닥으로 끌려갑니다"
+        assert ACTIVE in self.factions and WAIT not in self.factions, "명령 뒤에 치유했습니다"
         self.heals.append(round(self.real, 2))
+
+    def stop(self, state: str | None) -> None:
+        """대기(WAIT)나 해산(None) 명령."""
+        self.factions = self.factions | {state} if state else self.factions - {ACTIVE}
+        self.script["EndPoses"]()
 
     def pass_time(self, seconds: float) -> None:
         self.real += seconds
@@ -123,13 +128,7 @@ def pose_comes_first() -> None:
     world.health = 1.0
     world.run(4)
     assert CHEER not in world.factions, "치유할 필요가 없는데 서 있습니다"
-    assert world.foot_ik, "네발로 돌아온 뒤에 발 맞춤이 꺼져 있습니다"
 
-    world.health = 0.4
-    world.run(1, until=lambda w: CHEER in w.factions)
-    world.foot_ik = True  # 서 있는 동안 3D가 다시 만들어짐
-    world.run(4)
-    assert not world.foot_ik, "3D가 다시 만들어진 뒤에 발 맞춤을 끄지 않습니다"
     for health, distance in ((0.76, 100), (0.0, 100), (0.4, 1300)):
         world = World(health)
         world.distance = distance
@@ -189,14 +188,35 @@ def stops_cleanly() -> None:
         def command(faction, joined, world=world, state=state, stop=stop, moment=moment) -> None:
             """검사가 자세 팩션을 넣기 직전이나 직후에 대기나 해산 명령이 끼어든다."""
             if (faction, joined) == (state, moment):
-                world.factions = world.factions | {stop} if stop else world.factions - {ACTIVE}
-                world.script["EndPoses"]()
+                world.stop(stop)
 
         world.on_join = command
         world.run(60, until=lambda w: not w.script["IsActiveFollower"]())
         assert not world.script["IsActiveFollower"](), "명령이 끼어들지 않았습니다"
         assert not world.factions & {CHEER, TIRED}, f"명령 뒤에 자세가 남았습니다 {state, stop, moment}"
-        assert world.foot_ik, f"명령 뒤에 발 맞춤이 꺼져 있습니다 {state, stop, moment}"
+
+
+    for stop in (WAIT, None):
+        world = World()
+        world.on_measure = lambda world=world, stop=stop: world.stop(stop)
+        world.run(60, until=lambda w: not w.script["IsActiveFollower"]())
+        assert not world.heals and CHEER not in world.factions, f"치유량을 재는 동안 온 명령 {stop}"
+
+
+def waiting_does_not_skip_rest() -> None:
+    for stop, (pause, low, high) in product((WAIT, None), ((5, 55, 66), (180, 180, 182))):
+        world = World()
+        world.run(60, until=lambda w: TIRED in w.factions)
+        tired_at = world.real
+        world.stop(stop)
+        assert TIRED not in world.factions, "명령 뒤에 엎드린 자세가 남았습니다"
+        world.pass_time(pause)
+        world.factions = (world.factions | {ACTIVE}) - {WAIT}
+        world.run(1)
+        assert (TIRED in world.factions) == (pause < low), f"{stop} {pause}초 뒤 다시 동행했을 때의 자세"
+        world.run(120, until=lambda w: len(w.heals) > 6)
+        rest = world.heals[6] - tired_at
+        assert low <= rest <= high, f"{stop} {pause}초 뒤 다시 치유 {rest:.1f}초"
 
 
 def survives_new_session() -> None:
@@ -217,6 +237,14 @@ def controller_ends_poses() -> None:
     following = body.split("if IsActiveFollower()")[2].split("endif\n\n    EndHealerPoses()")
     assert body.split("if IsWaiting()")[1].lstrip().startswith("EndHealerPoses()"), "대기에서 자세를 끝내지 않습니다"
     assert len(following) == 2, "해산에서 자세를 끝내지 않습니다"
+
+
+def limbs_raised_before_healing() -> None:
+    body = function_body(
+        strip_comments(read_source("DoroFollowerController.psc")), "Event OnUpdate()"
+    )
+    steps = [body.index(call) for call in ("RunTeleportCheck()", "EnsureRaisedLimbs()", "RunHealCheck()")]
+    assert steps == sorted(steps), "순간이동 뒤, 치유 전에 손발 높이 한계를 풀지 않습니다"
 
 
 def factions_line_up() -> None:
@@ -252,7 +280,8 @@ def factions_line_up() -> None:
 
 CHECKS = (
     pose_comes_first, gets_tired_and_rests, eats_one_snack, tireless_never_rests,
-    stops_cleanly, survives_new_session, controller_ends_poses, factions_line_up,
+    stops_cleanly, waiting_does_not_skip_rest, survives_new_session, controller_ends_poses,
+    limbs_raised_before_healing, factions_line_up,
 )
 
 
