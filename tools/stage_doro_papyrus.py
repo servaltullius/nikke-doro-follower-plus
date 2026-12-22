@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the ten Doro PSC sources as UTF-8 with BOM for PapyrusCompiler."""
+"""Stage the Doro PSC sources as UTF-8 with BOM for PapyrusCompiler."""
 
 import argparse
 import os
@@ -22,6 +22,7 @@ SOURCE_NAMES = (
     "DoroAutoTeleport.psc",
     "DoroCommandDismiss.psc",
     "DoroCommandFollow.psc",
+    "DoroCommandToggleRest.psc",
     "DoroCommandWait.psc",
     "DoroCollision.psc",
     "DoroFollowerController.psc",
@@ -36,7 +37,7 @@ UTF8_BOM = b"\xef\xbb\xbf"
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Stage the nine Doro PSC sources for PapyrusCompiler."
+        description="Stage the Doro PSC sources for PapyrusCompiler."
     )
     return parser.parse_args(argv)
 

@@ -1,4 +1,4 @@
-"""스키버 동작 35개를 원본 동작이나 바닐라 동작에서 만든다."""
+"""스키버 동작 35개와 상태별 자세를 원본 동작이나 바닐라 동작에서 만든다."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from rig import (
 
 FRAME_RATE = 30
 CONTACT_HEIGHT = 1.5
+# 가장 낮을 때도 이보다 높은 발은 바닥을 딛지 않는다. 네발로 뛸 때 앞발은 3, 두 발로 설 때는 39까지 내려온다.
+AIRBORNE_HEIGHT = 20.0
 SAME_STEP_SECONDS = 0.1
 FLOOR = 0.2
 FLOOR_STEPS = 8  # 바닥 높이를 볼 때 프레임 하나를 나누는 수
@@ -33,7 +35,10 @@ class Native:
     duration: float | None = None
     # 대기 자세에서 원본 자세까지의 비율. 1보다 작으면 같은 동작을 작은 보폭으로 한다.
     stride: float = 1.0
-    repeats: int = 1
+    # 원본을 되풀이하는 횟수. 정수가 아니면 그만큼만 잘라 쓴다.
+    repeats: float = 1
+    # 1초에 저장하는 프레임 수. 발을 빠르게 구르는 동작을 30으로 줄이면 착지가 뭉개져 몸이 뜬다.
+    frame_rate: int = FRAME_RATE
     # 원본에서 자세를 유지하는 구간(초). 길이가 남으면 여기만 늘린다.
     hold: tuple[float, float] | None = None
     # 몸이 옆으로 벗어날 수 있는 최대 거리. 판정과 충돌은 제자리에 있으므로 크게 뛰는 동작은 줄인다.
@@ -96,6 +101,44 @@ CLIPS: dict[str, Native | Retargeted] = {
     "swimforward": Retargeted(on_ground=False, loop=True),
 }
 
+# 두 발로 서서 만세하며 깡충거리는 동작. 한 바퀴에 발을 여섯 번 구른다.
+CHEER = Native("Move_Bipedal", duration=2.0, loop=True, frame_rate=60)
+CHEER_HOP = 1 / 6
+CHEER_WARNING = Native("Move_Bipedal", repeats=8 * CHEER_HOP, frame_rate=60)
+CHEER_QUARTER_TURN = Native("Move_Bipedal", repeats=2 * CHEER_HOP, frame_rate=60)
+CHEER_HALF_TURN = Native("Move_Bipedal", repeats=3 * CHEER_HOP, frame_rate=60)
+CHEER_CLIPS: dict[str, Native | Retargeted] = {
+    "mt_idle": CHEER,
+    "combatidle": CHEER,
+    "aggrowarning1": CHEER_WARNING,
+    "idlecombat1": CHEER_WARNING,
+    "runforward": CHEER,
+    "runforwardl": CHEER,
+    "runforwardr": CHEER,
+    "trotforward": CHEER,
+    "trotforwardl": CHEER,
+    "trotforwardr": CHEER,
+    "walkforward": CHEER,
+    "walkforwardl": CHEER,
+    "walkforwardr": CHEER,
+    "walkbackward": CHEER,
+    "turncannedl90": CHEER_QUARTER_TURN,
+    "turncannedr90": CHEER_QUARTER_TURN,
+    "turncannedl180": CHEER_HALF_TURN,
+    "turncannedr180": CHEER_HALF_TURN,
+    "turnloopingl": CHEER,
+    "turnloopingr": CHEER,
+}
+
+# 배를 깔고 엎드린 동작. 움직일 때는 평소처럼 걷고 멈추면 엎드린다.
+TIRED = Native("Exhaust", duration=4.0, loop=True)
+TIRED_CLIPS: dict[str, Native | Retargeted] = {
+    "mt_idle": TIRED,
+    "combatidle": TIRED,
+    "aggrowarning1": Native("Exhaust", repeats=0.65),
+    "idlecombat1": Native("Exhaust", repeats=0.65),
+}
+
 
 def track_arrays(animation) -> tuple[np.ndarray, np.ndarray]:
     def at(values, frame):
@@ -138,9 +181,8 @@ class ClipBuilder:
         self.stance = rig.world_from_deltas(rig.clip_deltas(sources["Idle"], np.zeros(1)))
         self.vanilla_rest = animation_world(rig, vanilla["mt_idle"])[0]
 
-    def build(self, name: str):
+    def build(self, name: str, recipe: Native | Retargeted):
         """(기록할 애니메이션, 스키버 뼈 좌표)를 돌려준다."""
-        recipe = CLIPS[name]
         vanilla = self.vanilla[name]
         if isinstance(recipe, Native):
             duration = recipe.duration or vanilla.duration
@@ -162,7 +204,7 @@ class ClipBuilder:
 
     def _native_world(self, recipe: Native, duration: float) -> np.ndarray:
         clip = self.sources[recipe.source]
-        times = np.linspace(0, duration, round(duration * FRAME_RATE) + 1)
+        times = np.linspace(0, duration, round(duration * recipe.frame_rate) + 1)
         extra = duration - clip.duration
         if recipe.hold and extra > 0:
             start, end = recipe.hold
@@ -173,7 +215,8 @@ class ClipBuilder:
             )
         else:
             phase = times / duration * recipe.repeats
-            source_times = np.where(phase == recipe.repeats, 1, phase % 1) * clip.duration
+            whole = float(recipe.repeats).is_integer()
+            source_times = np.where(whole & (phase == recipe.repeats), 1, phase % 1) * clip.duration
         frames = (source_times * clip.fps).clip(0, len(clip.translations) - 1)
         world = self.rig.world_from_deltas(self.rig.clip_deltas(clip, frames))
         if recipe.stride != 1:
@@ -306,6 +349,8 @@ class ClipBuilder:
             landings = set()
             for foot in feet:
                 height = points[:, foot, 2].min(1)
+                if height.min() > AIRBORNE_HEIGHT:
+                    continue
                 down = height < height.min() + CONTACT_HEIGHT
                 before = np.roll(down[:-1], 1) if loop else np.r_[True, down[:-2]]
                 landings |= set((np.flatnonzero(down[:-1] & ~before) * step).tolist())

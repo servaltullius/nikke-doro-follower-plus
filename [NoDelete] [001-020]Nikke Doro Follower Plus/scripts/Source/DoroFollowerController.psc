@@ -463,6 +463,7 @@ Function ApplyCurrentMode()
     endif
 
     if IsWaiting()
+        EndHealerPoses()
         Self.ClearKeepOffsetFromActor()
         Self.SetDontMove(true)
         Self.SetPlayerTeammate(false, false)
@@ -479,10 +480,19 @@ Function ApplyCurrentMode()
         return
     endif
 
+    EndHealerPoses()
     Self.ClearKeepOffsetFromActor()
     Self.SetDontMove(false)
     ClearPassiveMode()
     Self.EvaluatePackage()
+EndFunction
+
+Function EndHealerPoses()
+    {치유 검사는 따라다닐 때만 돈다. 멈추기 전에 서 있거나 엎드린 자세를 되돌린다.}
+    DoroHealer healerModule = GetHealerModule()
+    if healerModule != None
+        healerModule.EndPoses()
+    endif
 EndFunction
 
 Function QueueLoadRecovery()

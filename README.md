@@ -1,13 +1,14 @@
 # Nikke Doro Follower Plus
 
-현재 버전: **1.2.0**
+현재 버전: **1.3.0**
 
 Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다. 전용 추종·대기·해산 상태, 소지품 및 보관함 대화, 수동 전투를 유발하지 않는 passive 동작, 자동 회복과 뒤처짐 복구를 제공합니다.
 
 ## 주요 기능
 
 - 도로롱 전용 동행·대기·재동행·해산 대화
-- 비전투형·피해 면역 동행 설정과 플레이어 체력 회복
+- 비전투형·피해 면역 동행 설정
+- 플레이어 체력이 75% 이하로 떨어지면 두 발로 서서 응원하며 치유. 여섯 번 치유하면 지쳐서 엎드려 쉽니다.
 - 원거리 또는 접근 불가 상황의 자동 위치 복구
 - 별도 보관함과 도로롱 본체 인벤토리
 - 도로롱 전용 반복 음성
@@ -24,15 +25,22 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 
 ## 설치
 
-1. `Nikke Doro Follower Plus - 1.2.0.zip`을 MO2로 설치합니다.
+1. `Nikke Doro Follower Plus - 1.3.0.zip`을 MO2로 설치합니다.
 2. 모드와 `AE_StellarBlade_Doro.esp`를 활성화합니다.
 3. 화이트런의 벨레쏘어 잡화점에서 도로롱과 대화합니다.
 
-### 1.1.x에서 업데이트
+### 도로롱의 치유
+
+- 체력이 75% 이하이고 도로롱이 가까이 있으면, 도로롱이 두 발로 일어서고 잠시 뒤부터 3초마다 치유합니다. 한 번에 최대 체력의 15%(30~60)를 회복합니다.
+- 여섯 번 치유하면 지쳐서 엎드립니다. 지친 채로 따라올 때는 네발로 걷고, 멈추면 엎드립니다. 1분쯤 쉬면 다시 일어나고, 2분이면 기운이 다 찹니다. 게임에서 한 시간을 자거나 기다려도 다 찹니다.
+- 도로롱의 **소지품**에 음식을 넣어 두면 지쳤을 때 하나를 꺼내 먹고 바로 기운을 되찾습니다. 술과 물약은 먹지 않습니다. 맡겨 둔 **보관함**의 음식은 건드리지 않습니다.
+- 예전처럼 쉬지 않고 치유하게 하려면 "쉬지 말고 계속 치유해 줘, 도로롱."을 고릅니다. "이제 지치면 쉬어도 돼, 도로롱."으로 되돌립니다.
+
+### 이전 버전에서 업데이트
 
 1. 업데이트 전 세이브를 백업하고 Open Animation Replacer가 켜져 있는지 확인합니다.
 2. MO2에서 기존 모드를 새 ZIP으로 **Replace**합니다. **Merge는 사용하지 않습니다.**
-3. ESP, `Doro*.pex` 10개와 `SKSE/Plugins/DoroCollision.dll`을 반드시 같은 버전으로 함께 교체합니다.
+3. ESP, `Doro*.pex` 11개와 `SKSE/Plugins/DoroCollision.dll`을 반드시 같은 버전으로 함께 교체합니다.
 4. 기존 세이브를 불러온 뒤 도로롱과 대화해 동행 상태를 확인합니다.
 
 구 1.1의 도로롱 소유 바닐라 동물 팔로워 상태는 도로롱 전용 상태로 이전됩니다. 다른 팔로워 시스템의 일반 `pFollowerAlias`가 도로롱을 소유하거나 안전한 이전을 확인할 수 없는 경우에는 해당 alias와 팔로워 수를 변경하지 않고, 충돌을 피하기 위해 도로롱의 커스텀 동행·텔레포트·회복 틱을 중단합니다. 명시적인 동행 명령에서는 안내 알림이 표시됩니다.
@@ -42,17 +50,17 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 - `[NoDelete] [001-020]Nikke Doro Follower Plus/`: 배포 가능한 모드와 Papyrus 소스
 - `rebuild_doro_esp.py`: `AE_StellarBlade_Doro.esp.bak`에서 현재 ESP 재생성
 - `fix_doro_nif.py`: 도로롱 머리 NIF의 골격 이름 보정 도구
-- `tools/stage_doro_papyrus.py`: Papyrus 소스 10개를 UTF-8 BOM 형식으로 컴파일 입력에 동기화
+- `tools/stage_doro_papyrus.py`: Papyrus 소스 11개를 UTF-8 BOM 형식으로 컴파일 입력에 동기화
 - `skse/DoroCollision/`: 도로롱의 캐릭터 간 충돌만 끄는 CommonLibSSE-NG 플러그인
-- `tools/build_doro_native.py`, `tools/doro_native/`: 원본 모델과 동작으로 `EMBody.nif`와 OAR 동작 35개를 만드는 도구
+- `tools/build_doro_native.py`, `tools/doro_native/`: 원본 모델과 동작으로 `EMBody.nif`와 OAR 동작(기본 35개, 치유 포즈 20개, 지친 자세 4개)을 만드는 도구
 - `tools/tests/check_doro_*.py`: 소스, ESP, 동작 파일 회귀 검사
-- `tools/package_doro_release.py`: `VERSION`에 맞춘 57파일 MO2 ZIP 생성 및 무결성 확인
+- `tools/package_doro_release.py`: `VERSION`에 맞춘 84파일 MO2 ZIP 생성 및 무결성 확인
 
 `.wine-papyrus`, 외부 Papyrus/CommonLibSSE-NG 참고 소스, 임시 컴파일 결과, 과거 ZIP과 MO2의 로컬 `meta.ini`는 저장소에 포함하지 않습니다.
 
 ## 빌드
 
-아래 명령은 저장소 루트에서 실행합니다. 현재 작업 환경에서는 Bethesda Papyrus 컴파일러를 Wine prefix의 `C:\PapyrusBuild`에 배치해 사용합니다. `.wine-papyrus`는 로컬 도구 체인이므로 Git에 포함하지 않습니다. 먼저 저장소의 PSC 10개를 UTF-8 BOM이 필요한 컴파일 입력으로 동기화합니다.
+아래 명령은 저장소 루트에서 실행합니다. 현재 작업 환경에서는 Bethesda Papyrus 컴파일러를 Wine prefix의 `C:\PapyrusBuild`에 배치해 사용합니다. `.wine-papyrus`는 로컬 도구 체인이므로 Git에 포함하지 않습니다. 먼저 저장소의 PSC 11개를 UTF-8 BOM이 필요한 컴파일 입력으로 동기화합니다. `C:\PapyrusBuild\skse`에는 바닐라 `Form.psc`, `ObjectReference.psc`, `Keyword.psc`, `Potion.psc` 끝에 SKSE64의 `scripts/modified`에 있는 같은 이름의 파일을 이어 붙여 둡니다. SKSE64에만 있는 `SoundDescriptor.psc`는 그대로 복사합니다.
 
 ```bash
 python3 tools/stage_doro_papyrus.py
@@ -63,12 +71,12 @@ export WINEDEBUG=-all
 wine 'C:\PapyrusBuild\compiler\PapyrusCompiler.exe' \
   'C:\PapyrusBuild\src' \
   '-f=C:\PapyrusBuild\TESV_Papyrus_Flags.flg' \
-  '-i=C:\PapyrusBuild\src;C:\PapyrusBuild\vanilla' \
+  '-i=C:\PapyrusBuild\src;C:\PapyrusBuild\skse;C:\PapyrusBuild\vanilla' \
   '-o=C:\PapyrusBuild\out' \
   -all
 ```
 
-컴파일 결과가 `10 succeeded, 0 failed`인지 확인합니다. 생성된 `Doro*.pex` 10개를 모드의 `scripts/`에 반영한 뒤 ESP를 재생성합니다.
+컴파일 결과가 `11 succeeded, 0 failed`인지 확인합니다. 생성된 `Doro*.pex` 11개를 모드의 `scripts/`에 반영한 뒤 ESP를 재생성합니다.
 
 ```bash
 cp .wine-papyrus/drive_c/PapyrusBuild/out/Doro*.pex \
@@ -99,7 +107,7 @@ python3 tools/build_doro_native.py \
   --pynifly /path/to/PyNifly
 ```
 
-동작마다 쓴 파일을 다시 읽어 원본과의 오차, 바닥 뚫림, 옆 이탈, 이벤트를 검사하고 하나라도 어긋나면 실패하며, 이때 기존 파일은 바뀌지 않습니다. 몸 메시와 동작은 한 쌍이므로 항상 함께 배포합니다. 어떤 원본 동작을 어디에 쓰는지는 `tools/doro_native/clips.py`의 `CLIPS` 표에 있습니다.
+동작마다 쓴 파일을 다시 읽어 원본과의 오차, 바닥 뚫림과 들뜸, 옆 이탈, 이벤트를 검사하고 하나라도 어긋나면 실패하며, 이때 기존 파일은 바뀌지 않습니다. 몸 메시와 동작은 한 쌍이므로 항상 함께 배포합니다. 어떤 원본 동작을 어디에 쓰는지는 `tools/doro_native/clips.py`의 `CLIPS`, `CHEER_CLIPS`, `TIRED_CLIPS` 표에 있습니다.
 
 ## 검증과 패키징
 
@@ -121,18 +129,18 @@ python3 tools/build_doro_native.py \
 python3 tools/package_doro_release.py --replace
 ```
 
-패키징 도구는 저장소 PSC와 컴파일 스테이징, 컴파일 출력 PEX와 설치 PEX가 모두 일치하고 컴파일 출력이 최신인지 먼저 확인합니다. ESP도 현재 빌더와 원본 `.esp.bak`보다 최신이어야 합니다. 그 다음 아래 런타임 파일 57개만 포함하고, ZIP 안의 모든 파일이 현재 모드 폴더와 바이트 단위로 같은지 확인합니다.
+패키징 도구는 저장소 PSC와 컴파일 스테이징, 컴파일 출력 PEX와 설치 PEX가 모두 일치하고 컴파일 출력이 최신인지 먼저 확인합니다. ESP도 현재 빌더와 원본 `.esp.bak`보다 최신이어야 합니다. 그 다음 아래 런타임 파일 84개만 포함하고, ZIP 안의 모든 파일이 현재 모드 폴더와 바이트 단위로 같은지 확인합니다.
 
 - `AE_StellarBlade_Doro.esp`
-- `scripts/Doro*.pex` 10개
+- `scripts/Doro*.pex` 11개
 - `Meshes/SB_Doro/*.nif` 4개
 - `Seq/AE_StellarBlade_Doro.seq`
 - `Sound/FX/DORO_V001_LP.wav`
 - `Sound/FX/DORO_V002_LP.wav`
 - `Textures/SB_Doro/CH_NPC_Dororog_A.dds`
 - `SKSE/Plugins/DoroCollision.dll`
-- `Meshes/actors/skeever/animations/OpenAnimationReplacer/NikkeDoroFollowerPlus/`의 설정 2개와 동작 35개
+- `Meshes/actors/skeever/animations/OpenAnimationReplacer/NikkeDoroFollowerPlus/`의 설정 4개와 동작 59개
 
 ESP의 `HEDR` 버전은 플러그인 파일 형식 값이며 모드 버전이 아닙니다. 배포 버전의 권위는 `VERSION`, Git 태그와 ZIP 파일명입니다.
 
-자동 검사는 실게임이나 기존 세이브 검증을 대체하지 않습니다. 1.1.4의 플레이어-도로롱 충돌 제거와 1.1.5의 루프음 단일 재생·틱 경량화는 사용자 환경에서 정상 동작한다는 실게임 테스트 결과를 받았습니다. 1.2.0의 몸 메시와 동작 35개는 드래곤스리치에서 동작마다 재생해 형태를 확인했고, 따라오기의 걷기와 속보, 전력 달리기, 비틀거림, 쳐다보기, 계단, 쓰러졌다 일어나기, 수영은 실제 행동으로도 확인했습니다. 공격은 따라다니는 동안 나오지 않아, 시험용으로 싸우게 만들어 확인했습니다. 다만 구 세이브 이전·외부 팔로워 시스템 충돌·다층 지형·장시간 플레이가 모두 별도 시나리오로 확인됐다는 의미는 아닙니다.
+자동 검사는 실게임이나 기존 세이브 검증을 대체하지 않습니다. 1.1.4의 플레이어-도로롱 충돌 제거와 1.1.5의 루프음 단일 재생·틱 경량화는 사용자 환경에서 정상 동작한다는 실게임 테스트 결과를 받았습니다. 1.2.0의 몸 메시와 동작 35개는 드래곤스리치에서 동작마다 재생해 형태를 확인했고, 따라오기의 걷기와 속보, 전력 달리기, 비틀거림, 쳐다보기, 계단, 쓰러졌다 일어나기, 수영은 실제 행동으로도 확인했습니다. 공격은 따라다니는 동안 나오지 않아, 시험용으로 싸우게 만들어 확인했습니다. 1.3.0의 치유 포즈, 지침, 간식, 쉬지 않기, 대기 전환, 지역 이동은 1.1.5로 저장한 세이브로 게임에서 확인했습니다. 다만 구 세이브 이전·외부 팔로워 시스템 충돌·다층 지형·장시간 플레이가 모두 별도 시나리오로 확인됐다는 의미는 아닙니다.

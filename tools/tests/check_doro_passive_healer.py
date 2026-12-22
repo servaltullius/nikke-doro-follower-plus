@@ -75,12 +75,11 @@ def main() -> int:
     expect_contains("DoroHealer.psc", healer, "float Function GetHealCooldown()")
     expect_contains("DoroHealer.psc", healer, "float Function GetHealRange()")
     expect_contains("DoroHealer.psc", healer, "Function RepairSessionTimers(float now)")
-    expect_contains("DoroHealer.psc", healer, "if LastHealTime > now")
-    expect_contains("DoroHealer.psc", healer, "LastHealTime = now - GetHealCooldown()")
+    expect_contains("DoroHealer.psc", healer, "if HealReadyTime > now + GetHealCooldown()")
+    expect_contains("DoroHealer.psc", healer, "if LastRestRealTime > now")
     expect_contains("DoroHealer.psc", healer, "if LastNotifyTime > now")
-    expect_contains("DoroHealer.psc", healer, "if hpPercent > GetHealThreshold()")
-    expect_contains("DoroHealer.psc", healer, "if (now - LastHealTime) < GetHealCooldown()")
-    expect_contains("DoroHealer.psc", healer, "if Self.GetDistance(player) > GetHealRange()")
+    expect_contains("DoroHealer.psc", healer, "hpPercent <= GetHealThreshold()")
+    expect_contains("DoroHealer.psc", healer, "Self.GetDistance(player) > GetHealRange()")
     expect_not_contains("DoroHealer.psc", healer, "Event OnPlayerLoadGame()")
 
     # passive 설정은 DoroFollowerController.ApplyPassiveMode()가 단독으로 담당한다.
@@ -94,6 +93,7 @@ def main() -> int:
     ):
         expect_not_contains("DoroHealer.psc", healer, forbidden)
 
+    # 치유 순서와 피로는 check_doro_heal_pose.py가 실제로 돌려서 확인한다.
     # 힐 판정은 Controller의 틱에서 호출되는 RunHealCheck()에만 존재해야 한다.
     expect_contains("DoroHealer.psc", healer, "Function RunHealCheck()")
     heal_body = healer.split("Function RunHealCheck()", 1)[1]

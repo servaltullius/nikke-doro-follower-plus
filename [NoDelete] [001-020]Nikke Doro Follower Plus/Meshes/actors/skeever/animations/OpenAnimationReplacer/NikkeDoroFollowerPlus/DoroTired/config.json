@@ -1,0 +1,24 @@
+{
+  "name": "DoroTired",
+  "description": "지친 도로롱이 엎드려 쉽니다.",
+  "priority": 2000001,
+  "interruptible": true,
+  "conditions": [
+    {
+      "condition": "IsActorBase",
+      "requiredVersion": "1.0.0.0",
+      "Actor base": {
+        "pluginName": "AE_StellarBlade_Doro.esp",
+        "formID": "800"
+      }
+    },
+    {
+      "condition": "IsInFaction",
+      "requiredVersion": "1.0.0.0",
+      "Faction": {
+        "pluginName": "AE_StellarBlade_Doro.esp",
+        "formID": "DA0"
+      }
+    }
+  ]
+}

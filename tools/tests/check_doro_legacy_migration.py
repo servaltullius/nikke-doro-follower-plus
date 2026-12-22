@@ -41,6 +41,10 @@ EXPECTED_VMAD = {
     "DoroHealer": {
         "DoroActiveFaction": 0x01000D8E,
         "DoroWaitFaction": 0x01000D8F,
+        "DoroCheerFaction": 0x01000D9F,
+        "DoroTiredFaction": 0x01000DA0,
+        "DoroTirelessFaction": 0x01000DA1,
+        "DrinkSound": 0x000B6435,
     },
     "DoroStorageKeeper": {
         "StorageContainerBase": 0x01000D87,

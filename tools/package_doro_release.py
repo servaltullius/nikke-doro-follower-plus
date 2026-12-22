@@ -29,6 +29,7 @@ PAPYRUS_STEMS = (
     "DoroAutoTeleport",
     "DoroCommandDismiss",
     "DoroCommandFollow",
+    "DoroCommandToggleRest",
     "DoroCommandWait",
     "DoroCollision",
     "DoroFollowerController",
@@ -43,7 +44,6 @@ UTF8_BOM = b"\xef\xbb\xbf"
 OAR_MOD_DIR = (
     "Meshes/actors/skeever/animations/OpenAnimationReplacer/NikkeDoroFollowerPlus"
 )
-OAR_CLIP_DIR = f"{OAR_MOD_DIR}/Doro"
 NATIVE_BODY = "Meshes/SB_Doro/EMBody.nif"
 
 # 도로롱 메시는 바닐라 스키버 동작을 그대로 받으면 찢어진다. 스키버의 동작 35개가 모두 있어야 한다.
@@ -85,11 +85,20 @@ SKEEVER_CLIPS = (
     "walkforwardr",
 )
 
+# 상태에 따라 덮어쓰는 동작. 없는 이름은 기본 동작을 쓴다.
+TIRED_CLIPS = ("aggrowarning1", "combatidle", "idlecombat1", "mt_idle")
+CHEER_CLIPS = (
+    *TIRED_CLIPS,
+    *(clip for clip in SKEEVER_CLIPS if clip.startswith(("run", "trot", "turn", "walk"))),
+)
+OAR_SUBMODS = {"Doro": SKEEVER_CLIPS, "DoroTired": TIRED_CLIPS, "DoroCheer": CHEER_CLIPS}
+
 PACKAGE_ENTRIES = (
     "AE_StellarBlade_Doro.esp",
     "scripts/DoroAutoTeleport.pex",
     "scripts/DoroCommandDismiss.pex",
     "scripts/DoroCommandFollow.pex",
+    "scripts/DoroCommandToggleRest.pex",
     "scripts/DoroCommandWait.pex",
     "scripts/DoroCollision.pex",
     "scripts/DoroFollowerController.pex",
@@ -107,8 +116,11 @@ PACKAGE_ENTRIES = (
     "Textures/SB_Doro/CH_NPC_Dororog_A.dds",
     "SKSE/Plugins/DoroCollision.dll",
     f"{OAR_MOD_DIR}/config.json",
-    f"{OAR_CLIP_DIR}/config.json",
-    *(f"{OAR_CLIP_DIR}/{clip}.hkx" for clip in SKEEVER_CLIPS),
+    *(
+        f"{OAR_MOD_DIR}/{submod}/{name}"
+        for submod, clips in OAR_SUBMODS.items()
+        for name in ("config.json", *(f"{clip}.hkx" for clip in clips))
+    ),
 )
 
 
