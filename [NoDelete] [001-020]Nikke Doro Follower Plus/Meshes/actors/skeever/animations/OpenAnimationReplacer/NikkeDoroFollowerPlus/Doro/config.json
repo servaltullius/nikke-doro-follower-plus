@@ -1,0 +1,15 @@
+{
+  "name": "Doro",
+  "description": "도로롱(AE_StellarBlade_Doro.esp 0x800)에게만 적용합니다.",
+  "priority": 2000000,
+  "conditions": [
+    {
+      "condition": "IsActorBase",
+      "requiredVersion": "1.0.0.0",
+      "Actor base": {
+        "pluginName": "AE_StellarBlade_Doro.esp",
+        "formID": "800"
+      }
+    }
+  ]
+}

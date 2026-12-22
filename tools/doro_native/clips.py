@@ -1,0 +1,361 @@
+"""스키버 동작 35개를 원본 동작이나 바닐라 동작에서 만든다."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from formats import SourceClip
+from rig import (
+    HEAD_BONES,
+    Rig,
+    between_frames,
+    matrices_to_quaternions,
+    quaternions_to_matrices,
+)
+
+FRAME_RATE = 30
+CONTACT_HEIGHT = 1.5
+SAME_STEP_SECONDS = 0.1
+FLOOR = 0.2
+FLOOR_STEPS = 8  # 바닥 높이를 볼 때 프레임 하나를 나누는 수
+# 스키버는 물 때 고개를 80도 넘게 젖힌다. 도로롱은 머리가 커서 그만큼 젖히면 등에 묻힌다.
+MAX_HEAD_BEND = np.radians(35)
+
+
+@dataclass(frozen=True)
+class Native:
+    """원본 동작을 쓰는 클립."""
+
+    source: str
+    # 초. None이면 바닐라 길이에 맞춘다. 행동 그래프가 시간으로 끊는 동작은 길이를 지켜야 한다.
+    duration: float | None = None
+    # 대기 자세에서 원본 자세까지의 비율. 1보다 작으면 같은 동작을 작은 보폭으로 한다.
+    stride: float = 1.0
+    repeats: int = 1
+    # 원본에서 자세를 유지하는 구간(초). 길이가 남으면 여기만 늘린다.
+    hold: tuple[float, float] | None = None
+    # 몸이 옆으로 벗어날 수 있는 최대 거리. 판정과 충돌은 제자리에 있으므로 크게 뛰는 동작은 줄인다.
+    sidestep: float | None = None
+    loop: bool = False
+
+
+@dataclass(frozen=True)
+class Retargeted:
+    """원본에 없어 바닐라 스키버 동작을 도로롱 몸으로 옮기는 클립."""
+
+    on_ground: bool = True
+    loop: bool = False
+
+
+IDLE = Native("Idle", duration=3.1, loop=True)
+RUN = Native("Move_Quadrupedal", duration=0.7, loop=True)
+# 속보는 초당 약 170으로 움직인다. 디딘 발이 그 속도로 뒤로 가도록 박자와 보폭을 줄인다.
+TROT = Native("Move_Quadrupedal", duration=1.0, stride=0.65, loop=True)
+# 원본은 좌우로 80유닛 넘게 뛴다. 제자리에서 놀라는 정도로 줄인다.
+STARTLE = Native("Evade", hold=(0.66, 0.92), sidestep=16)
+WALK = Retargeted(loop=True)
+ATTACK = Retargeted()
+
+CLIPS: dict[str, Native | Retargeted] = {
+    "mt_idle": IDLE,
+    "combatidle": IDLE,
+    "aggrowarning1": STARTLE,
+    "idlecombat1": STARTLE,
+    "runforward": RUN,
+    "runforwardl": RUN,
+    "runforwardr": RUN,
+    "trotforward": TROT,
+    "trotforwardl": TROT,
+    "trotforwardr": TROT,
+    "walkforward": WALK,
+    "walkforwardl": WALK,
+    "walkforwardr": WALK,
+    "walkbackward": WALK,
+    "turncannedl90": Native("Turn_90L"),
+    "turncannedr90": Native("Turn_90R"),
+    "turncannedl180": Native("Turn_180L"),
+    "turncannedr180": Native("Turn_180R"),
+    "turnloopingl": Native("Turn_90L", repeats=2, loop=True),
+    "turnloopingr": Native("Turn_90R", repeats=2, loop=True),
+    "staggerbacksmall": STARTLE,
+    "staggerbacklarge": STARTLE,
+    "staggerforward": STARTLE,
+    "staggerleft": STARTLE,
+    "staggerright": STARTLE,
+    "recoil": Retargeted(),
+    "attack1": ATTACK,
+    "attack2": ATTACK,
+    "attackpowerforward": ATTACK,
+    "attackpowerforward_short": ATTACK,
+    "attackpowerforward_medium": ATTACK,
+    "attackpowerforward_large": ATTACK,
+    "getupleft": Retargeted(),
+    "getupright": Retargeted(),
+    "swimforward": Retargeted(on_ground=False, loop=True),
+}
+
+
+def track_arrays(animation) -> tuple[np.ndarray, np.ndarray]:
+    def at(values, frame):
+        return values[min(frame, len(values) - 1)]
+
+    frames = range(animation.num_frames)
+    return (
+        np.array([[at(t.translations, f) for t in animation.tracks] for f in frames]),
+        np.array([[at(t.rotations, f) for t in animation.tracks] for f in frames]),
+    )
+
+
+def animation_world(rig: Rig, animation) -> np.ndarray:
+    return rig.world_from_local(*track_arrays(animation))
+
+
+def _window(values: np.ndarray, reduce, loop: bool, radius: int = 3) -> np.ndarray:
+    """앞뒤 radius 프레임을 훑어 최댓값이나 최솟값을 고른 뒤 평균해 부드럽게 만든다.
+
+    평균에 들어가는 값이 모두 자기 프레임의 요구를 만족하므로 결과도 만족한다.
+    """
+    index = np.arange(len(values))[:, None] + np.arange(-radius, radius + 1)[None]
+    if loop:  # 첫 프레임과 마지막 프레임은 같은 자세다
+        index %= len(values) - 1
+    else:
+        index = index.clip(0, len(values) - 1)
+    return reduce(values[index], axis=1)[index].mean(axis=1)
+
+
+class ClipBuilder:
+    def __init__(self, rig: Rig, sources: dict[str, SourceClip], vanilla: dict[str, object]):
+        self.rig = rig
+        self.sources = sources
+        self.vanilla = vanilla
+        self.head_points = rig.points_of(HEAD_BONES)
+        self.feet = {
+            "FootFront": [rig.points_of((f"hand_tip_{s}", f"hand_{s}")) for s in "lr"],
+            "FootBack": [rig.points_of((f"calf_tw_03_{s}", f"calf_tw_02_{s}")) for s in "lr"],
+        }
+        self.stance = rig.world_from_deltas(rig.clip_deltas(sources["Idle"], np.zeros(1)))
+        self.vanilla_rest = animation_world(rig, vanilla["mt_idle"])[0]
+
+    def build(self, name: str):
+        """(기록할 애니메이션, 스키버 뼈 좌표)를 돌려준다."""
+        recipe = CLIPS[name]
+        vanilla = self.vanilla[name]
+        if isinstance(recipe, Native):
+            duration = recipe.duration or vanilla.duration
+            world = self._native_world(recipe, duration)
+        else:
+            duration = vanilla.duration
+            deltas = self._retargeted_deltas(animation_world(self.rig, vanilla))
+            if recipe.on_ground:
+                deltas = self._lift_head(deltas, recipe.loop)
+            world = self.rig.world_from_deltas(deltas)
+        if not isinstance(recipe, Retargeted) or recipe.on_ground:
+            world = self._keep_above_floor(world, recipe.loop)
+
+        scale = duration / vanilla.duration
+        annotations = [replace(a, time=min(a.time * scale, duration)) for a in vanilla.annotations]
+        if isinstance(recipe, Native):
+            annotations = self._native_footsteps(annotations, world, duration, recipe.loop)
+        return self._animation(vanilla, world, duration, annotations), world
+
+    def _native_world(self, recipe: Native, duration: float) -> np.ndarray:
+        clip = self.sources[recipe.source]
+        times = np.linspace(0, duration, round(duration * FRAME_RATE) + 1)
+        extra = duration - clip.duration
+        if recipe.hold and extra > 0:
+            start, end = recipe.hold
+            source_times = np.interp(
+                times,
+                [0, start, end + extra, duration],
+                [0, start, end, clip.duration],
+            )
+        else:
+            phase = times / duration * recipe.repeats
+            source_times = np.where(phase == recipe.repeats, 1, phase % 1) * clip.duration
+        frames = (source_times * clip.fps).clip(0, len(clip.translations) - 1)
+        world = self.rig.world_from_deltas(self.rig.clip_deltas(clip, frames))
+        if recipe.stride != 1:
+            world = self._scale_stride(world, recipe.stride)
+        if recipe.sidestep:
+            side = world[:, self.rig.bone_names.index("Pelvis"), 0, 3]
+            shift = recipe.sidestep * np.tanh(side / recipe.sidestep) - side
+            world[:, 1:, 0, 3] += shift[:, None]  # 0번은 제자리에 두는 뿌리
+        return world
+
+    def _scale_stride(self, world: np.ndarray, stride: float) -> np.ndarray:
+        """대기 자세와 동작을 뼈마다 섞는다."""
+        rest_t, rest_q = self.rig.local_from_world(self.stance)
+        move_t, move_q = self.rig.local_from_world(world)
+        rest_q = np.where((move_q * rest_q).sum(-1, keepdims=True) < 0, -rest_q, rest_q)
+        return self.rig.world_from_local(
+            rest_t + stride * (move_t - rest_t), rest_q + stride * (move_q - rest_q)
+        )
+
+    def _retargeted_deltas(self, world: np.ndarray) -> np.ndarray:
+        """몸통과 머리는 회전 차이를, 팔다리는 뿌리에서 발끝까지의 방향과 길이 비율을 옮긴다."""
+        rig, rest = self.rig, self.vanilla_rest
+        target = rig.bone_names.index
+        source = rig.source_names.index
+        deltas = np.tile(np.eye(4), (len(world), len(rig.source_names), 1, 1))
+
+        def turn(bone: str) -> np.ndarray:
+            return world[:, target(bone), :3, :3] @ rest[target(bone), :3, :3].T
+
+        def place(names, rotation, pivot, position) -> None:
+            for name in names:
+                deltas[:, source(name), :3, :3] = rotation
+                deltas[:, source(name), :3, 3] = position - rotation @ pivot
+
+        def carried(name: str, parent: str) -> np.ndarray:
+            matrix = deltas[:, source(parent)]
+            return matrix[:, :3, :3] @ rig.joint(name) + matrix[:, :3, 3]
+
+        leg_ratio = np.linalg.norm(rig.joint("thigh_l") - rig.joint("calf_tw_03_l")) / (
+            np.linalg.norm(rest[target("LLeg1"), :3, 3] - rest[target("LLeg_Toe1"), :3, 3])
+        )
+        pelvis_shift = world[:, target("Pelvis"), :3, 3] - rest[target("Pelvis"), :3, 3]
+        pelvis = rig.joint("pelvis")
+        place(
+            ("pelvis", "spine_01", "lower_belly", "hip_l", "hip_r"),
+            turn("Pelvis"), pelvis, pelvis + leg_ratio * pelvis_shift,
+        )
+        spine, chest, head = "spine_02_bend", "chest", "head"
+        place((spine,), turn("SpineUpperSpine"), rig.joint(spine), carried(spine, "spine_01"))
+        place(
+            (chest, "clavicle_l", "clavicle_r"),
+            turn("Torso"), rig.joint(chest), carried(chest, spine),
+        )
+        torso = turn("Torso")
+        bend = _limit_rotation(torso.swapaxes(-1, -2) @ turn("Head"), MAX_HEAD_BEND)
+        place(HEAD_BONES, torso @ bend, rig.joint(head), carried(head, chest))
+
+        for s, t in (("l", "L"), ("r", "R")):
+            leg = ("thigh_tw_01", "thigh_tw_02", "knee", "calf_tw_02", "calf_tw_03")
+            arm = (
+                "upperarm_tw_01", "upperarm_tw_02", "elbow", "lowerarm_tw_02",
+                "wrist", "hand", "hand_tip",
+            )
+            for start, end, top, tip, parent, names in (
+                (f"{t}Leg1", f"{t}Leg_Toe1", f"thigh_{s}", f"calf_tw_03_{s}", "pelvis", leg),
+                (f"{t}Arm_Upper", f"{t}Arm_Palm", f"upperarm_{s}", f"hand_tip_{s}", chest, arm),
+            ):
+                reach = world[:, target(end), :3, 3] - world[:, target(start), :3, 3]
+                rest_reach = rest[target(end), :3, 3] - rest[target(start), :3, 3]
+                rotation = _rotation_between(rest_reach, reach)
+                length = np.linalg.norm(reach, axis=1) / np.linalg.norm(rest_reach)
+                position = carried(top, parent)
+                limb = rig.joint(tip) - rig.joint(top)
+                for name in (f"{part}_{s}" for part in names):
+                    # 길이 변화는 뼈를 팔다리 축을 따라 밀어 흡수한다.
+                    along = ((rig.joint(name) - rig.joint(top)) @ limb / (limb @ limb)).clip(0, 1)
+                    slide = rotation @ (limb * along) * (length[:, None] - 1) * 0.8
+                    place((name,), rotation, rig.joint(top), position + slide)
+        return deltas
+
+    def _lift_head(self, deltas: np.ndarray, loop: bool) -> np.ndarray:
+        """큰 머리가 바닥에 닿지 않을 만큼만 고개 숙임을 줄인다."""
+        head = [self.rig.source_names.index(name) for name in HEAD_BONES]
+        pivot = self.rig.joint("head")
+        original = deltas[:, head[0]]
+        position = original[:, :3, :3] @ pivot + original[:, :3, 3]
+        points = self.rig.points[self.head_points] - pivot
+        amounts = np.linspace(1, 0, 21)
+        heights = np.stack(
+            [
+                (_scale_rotation(original[:, :3, :3], amount) @ points.T)[:, 2].min(1)
+                for amount in amounts
+            ],
+            axis=1,
+        ) + position[:, 2:3]
+        clear = heights >= FLOOR
+        amount = np.where(clear.any(1), amounts[clear.argmax(1)], amounts[heights.argmax(1)])
+        amount = _window(amount, np.min, loop)
+        rotation = _scale_rotation(original[:, :3, :3], amount[:, None])
+        result = deltas.copy()
+        for bone in head:
+            result[:, bone, :3, :3] = rotation
+            result[:, bone, :3, 3] = position - rotation @ pivot
+        return result
+
+    def _keep_above_floor(self, world: np.ndarray, loop: bool) -> np.ndarray:
+        """빠르게 도는 자세는 프레임 사이에서 바닥을 뚫을 수 있어 보간한 자세까지 본다."""
+        depth = (FLOOR - self.rig.lowest(*self.rig.local_from_world(world), FLOOR_STEPS)).clip(0)
+        need = np.array(
+            [
+                depth[max(frame - 1, 0) * FLOOR_STEPS : (frame + 1) * FLOOR_STEPS + 1].max()
+                for frame in range(len(world))
+            ]
+        )
+        if loop:
+            need[[0, -1]] = max(need[0], need[-1])
+        lifted = world.copy()
+        lifted[:, 1:, 2, 3] += _window(need, np.max, loop)[:, None]  # 0번은 제자리에 두는 뿌리
+        return lifted
+
+    def _native_footsteps(self, annotations, world, duration: float, loop: bool):
+        """발소리 이벤트를 바닐라가 아니라 원본 동작의 착지 시점에 맞춘다."""
+        steps = [a for a in annotations if a.text in self.feet]
+        if not steps:
+            return annotations
+        result = [a for a in annotations if a.text not in self.feet]
+        points = self.rig.skin(world)
+        step = duration / (len(world) - 1)
+        for text, feet in self.feet.items():
+            landings = set()
+            for foot in feet:
+                height = points[:, foot, 2].min(1)
+                down = height < height.min() + CONTACT_HEIGHT
+                before = np.roll(down[:-1], 1) if loop else np.r_[True, down[:-2]]
+                landings |= set((np.flatnonzero(down[:-1] & ~before) * step).tolist())
+            last = -np.inf
+            for time in sorted(landings):  # 두 발이 함께 닿으면 소리는 한 번만 낸다
+                if time - last >= SAME_STEP_SECONDS:
+                    result.append(replace(steps[0], time=time, text=text))
+                    last = time
+        return sorted(result, key=lambda a: a.time)
+
+    def _animation(self, vanilla, world, duration: float, annotations):
+        translations, rotations = self.rig.local_from_world(world)
+        frames = len(world)
+        track_type = type(vanilla.tracks[0])
+        tracks = [
+            track_type(
+                translations[:, bone].tolist(), rotations[:, bone].tolist(), [[1.0] * 3] * frames
+            )
+            for bone in range(len(self.rig.bone_names))
+        ]
+        return replace(
+            vanilla,
+            duration=duration,
+            num_frames=frames,
+            frame_duration=duration / (frames - 1),
+            tracks=tracks,
+            annotations=annotations,
+        )
+
+
+def _rotation_between(rest: np.ndarray, moved: np.ndarray) -> np.ndarray:
+    """rest 방향을 프레임마다 moved 방향으로 돌리는 가장 짧은 회전."""
+    a = np.broadcast_to(rest / np.linalg.norm(rest), moved.shape)
+    b = moved / np.linalg.norm(moved, axis=-1, keepdims=True)
+    q = np.concatenate([np.cross(a, b), 1 + (a * b).sum(-1, keepdims=True)], axis=-1)
+    return quaternions_to_matrices(q)
+
+
+def _limit_rotation(rotation: np.ndarray, limit: float) -> np.ndarray:
+    """회전축은 두고 각도만 limit 아래로 줄인다."""
+    q = matrices_to_quaternions(rotation)
+    q = np.where(q[..., 3:] < 0, -q, q)
+    sine = np.linalg.norm(q[..., :3], axis=-1, keepdims=True)
+    half = np.minimum(np.arctan2(sine, q[..., 3:]), limit / 2)
+    axis = q[..., :3] / np.maximum(sine, 1e-9)
+    return quaternions_to_matrices(np.concatenate([axis * np.sin(half), np.cos(half)], axis=-1))
+
+
+def _scale_rotation(rotation: np.ndarray, amount) -> np.ndarray:
+    """항등 회전과 섞어 회전량을 줄인다."""
+    q = matrices_to_quaternions(rotation)
+    q = np.where(q[..., 3:] < 0, -q, q)
+    return quaternions_to_matrices(q * amount + np.array([0, 0, 0, 1.0]) * (1 - amount))
