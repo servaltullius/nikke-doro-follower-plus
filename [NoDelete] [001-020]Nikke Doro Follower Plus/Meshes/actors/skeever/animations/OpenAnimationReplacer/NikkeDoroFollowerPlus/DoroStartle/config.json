@@ -1,0 +1,30 @@
+{
+  "name": "DoroStartle",
+  "description": "도로롱이 폴짝 뛰어 허리에 손을 얹습니다.",
+  "priority": 2000001,
+  "interruptible": true,
+  "conditions": [
+    {
+      "condition": "IsActorBase",
+      "requiredVersion": "1.0.0.0",
+      "Actor base": {
+        "pluginName": "AE_StellarBlade_Doro.esp",
+        "formID": "800"
+      }
+    }
+  ],
+  "functionsOnActivate": [
+    {
+      "function": "SetGraphVariable",
+      "requiredVersion": "3.0.0.0",
+      "Graph variable": {
+        "graphVariable": "bDisableHeadTrack",
+        "graphVariableType": "Bool"
+      },
+      "Value to set": {
+        "value": 1.0
+      }
+    }
+  ],
+  "runFunctionsOnLoop": false
+}

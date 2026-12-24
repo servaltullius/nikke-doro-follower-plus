@@ -12,7 +12,7 @@ from check_doro_tick_robustness import read_source, strip_comments
 
 TYPE = r"(?:bool|int|float|string|[A-Z]\w*)"
 VARIABLE = re.compile(rf"^{TYPE} (?:Property )?(\w+)(?: = (.+?))?(?: Auto)?$")
-FUNCTION = re.compile(rf"^(?:{TYPE} )?Function (\w+)\((.*)\)$")
+FUNCTION = re.compile(rf"^(?:(?:{TYPE} )?Function|Event) (\w+)\((.*)\)$")
 CASTS = {"int": "int({})", "float": "float({})"}
 
 
@@ -42,7 +42,7 @@ def load_script(name: str, engine: dict[str, object]) -> dict[str, object]:
                 raise SyntaxError(f"{name}: {line}")
             continue
         word = line.split("(")[0].split()[0].lower()
-        if word == "endfunction":
+        if word in ("endfunction", "endevent"):
             depth = None
             continue
         if word in ("endif", "endwhile"):

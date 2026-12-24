@@ -51,7 +51,7 @@ def main() -> int:
     expect_contains("DoroHealer.psc", healer, "Function RunHealCheck()")
     heal_body = healer.split("Function RunHealCheck()", 1)[1]
     expect_not_contains("DoroHealer.RunHealCheck", heal_body, "RepositionNearPlayer(")
-    expect_not_contains("DoroHealer.RunHealCheck", heal_body, "KeepOffsetFromActor(")
+    expect_not_contains("DoroHealer.RunHealCheck", heal_body, "Self.KeepOffsetFromActor(")
 
     # AutoTeleport는 스스로 다음 실행을 예약하지 않는다.
     expect_contains("DoroAutoTeleport.psc", auto, "Function RunTeleportCheck()")

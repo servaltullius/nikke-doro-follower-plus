@@ -185,7 +185,7 @@ float Function GetFollowRadius()
 EndFunction
 
 Function RefreshFollowMode()
-    {텔레포트 직후 추종 오프셋만 다시 건다. ghost/actor value 등 passive 설정은
+    {텔레포트 직후나 치유를 마쳤을 때 추종 오프셋만 다시 건다. ghost/actor value 등 passive 설정은
      DoroFollowerController.ApplyPassiveMode()가 단독으로 담당한다.}
     Actor player = Game.GetPlayer()
     if player == None || !IsActiveFollower()
@@ -252,6 +252,12 @@ bool Function IsApproachStuck(float dist)
     return StuckCheckCount >= GetStuckCheckLimit()
 EndFunction
 
+bool Function IsHealingInPlace()
+    Actor me = Self as Actor
+    DoroHealer healerModule = me as DoroHealer
+    return healerModule != None && healerModule.IsCheering()
+EndFunction
+
 Function RunTeleportCheck()
     {DoroFollowerController의 틱에서 호출된다. 스스로 다음 실행을 예약하지 않는다.}
     if !IsActiveFollower()
@@ -286,6 +292,9 @@ Function RunTeleportCheck()
 
     if dist > requiredDistance
         TeleportNearPlayer(player)
+    elseif IsHealingInPlace()
+        ; 치유하느라 서 있는 것이다. 걷게 하지 않고, 막힌 것으로 세지도 않는다.
+        ResetApproachTracking()
     elseif dist > GetApproachDistance()
         if trackStuck && IsApproachStuck(dist)
             TeleportNearPlayer(player)

@@ -17,13 +17,22 @@ from rig import (
 
 FRAME_RATE = 30
 CONTACT_HEIGHT = 1.5
-# 가장 낮을 때도 이보다 높은 발은 바닥을 딛지 않는다. 네발로 뛸 때 앞발은 3, 두 발로 설 때는 39까지 내려온다.
+# 가장 낮을 때도 이보다 높은 발은 바닥을 딛지 않는다. 네발로 뛸 때 앞발은 3, 치유 포즈의 손은 33 위에 머문다.
 AIRBORNE_HEIGHT = 20.0
 SAME_STEP_SECONDS = 0.1
 FLOOR = 0.2
 FLOOR_STEPS = 8  # 바닥 높이를 볼 때 프레임 하나를 나누는 수
 # 스키버는 물 때 고개를 80도 넘게 젖힌다. 도로롱은 머리가 커서 그만큼 젖히면 등에 묻힌다.
 MAX_HEAD_BEND = np.radians(35)
+# 멈춘 자세에서 숨을 한 번 쉬는 시간과 그동안 움직이는 크기. 원본의 대기 동작만큼은 움직여야 굳어 보이지 않는다.
+BREATH_SECONDS = 3.0
+BREATH_LEAN = np.radians(6)  # 들숨에 가슴을 젖히는 각도
+BREATH_RISE = 3.0  # 들숨에 가슴이 올라가는 높이
+BODY_SWAY = np.radians(4)  # 발목을 축으로 온몸이 좌우로 기우는 각도
+CHEST_SWAY = np.radians(6)  # 상체가 그보다 더 기우는 각도
+CHEST_DELAY = 1 / 6  # 상체가 늦게 따라오는 정도 (한 번 쉬는 시간의 비율)
+# 제자리에서 한 번 뛰는 시간.
+HOP_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,10 @@ class Native:
     hold: tuple[float, float] | None = None
     # 몸이 옆으로 벗어날 수 있는 최대 거리. 판정과 충돌은 제자리에 있으므로 크게 뛰는 동작은 줄인다.
     sidestep: float | None = None
+    # 원본의 이 순간(초)에 멈춰 숨을 쉰다. 발목 아래는 그대로라 디딘 발이 미끄러지지 않는다.
+    pose: float | None = None
+    # 숨 쉬는 대신 제자리에서 이 높이로 뛴다. 멈춘 자세로 돌 때 발이 바닥에 끌리지 않게 한다.
+    hop: float = 0.0
     loop: bool = False
 
 
@@ -66,8 +79,6 @@ ATTACK = Retargeted()
 CLIPS: dict[str, Native | Retargeted] = {
     "mt_idle": IDLE,
     "combatidle": IDLE,
-    "aggrowarning1": STARTLE,
-    "idlecombat1": STARTLE,
     "runforward": RUN,
     "runforwardl": RUN,
     "runforwardr": RUN,
@@ -101,33 +112,30 @@ CLIPS: dict[str, Native | Retargeted] = {
     "swimforward": Retargeted(on_ground=False, loop=True),
 }
 
-# 두 발로 서서 만세하며 깡충거리는 동작. 한 바퀴에 발을 여섯 번 구른다.
-CHEER = Native("Move_Bipedal", duration=2.0, loop=True, frame_rate=60)
-CHEER_HOP = 1 / 6
-CHEER_WARNING = Native("Move_Bipedal", repeats=8 * CHEER_HOP, frame_rate=60)
-CHEER_QUARTER_TURN = Native("Move_Bipedal", repeats=2 * CHEER_HOP, frame_rate=60)
-CHEER_HALF_TURN = Native("Move_Bipedal", repeats=3 * CHEER_HOP, frame_rate=60)
+# 두 발로 서는데 행동 그래프가 쳐다보기를 막지 않는 동작. 막아 주는 하위 모드에 따로 둔다.
+# aggrowarning1은 평소 대기 중의 킁킁거리기(IdleSniff)가, idlecombat1은 전투 대기가 재생한다.
+# 비틀거리기는 그래프가 스스로 막으므로 여기에 없다.
+STARTLE_CLIPS: dict[str, Native | Retargeted] = {
+    "aggrowarning1": STARTLE,
+    "idlecombat1": STARTLE,
+}
+
+# 회피 동작의 끝에서 허리와 머리 뒤에 손을 대고 서는 자세. 걷거나 달릴 때는 평소처럼 네발로 움직인다.
+# 제자리에서 돌 때도 같은 자세라서, 도는 동안 엎드렸다 일어나지 않는다.
+CHEER_ONCE = Native("Evade", pose=0.8)
+CHEER = replace(CHEER_ONCE, duration=BREATH_SECONDS, loop=True)
+CHEER_TURN = replace(CHEER_ONCE, hop=5)
 CHEER_CLIPS: dict[str, Native | Retargeted] = {
     "mt_idle": CHEER,
     "combatidle": CHEER,
-    "aggrowarning1": CHEER_WARNING,
-    "idlecombat1": CHEER_WARNING,
-    "runforward": CHEER,
-    "runforwardl": CHEER,
-    "runforwardr": CHEER,
-    "trotforward": CHEER,
-    "trotforwardl": CHEER,
-    "trotforwardr": CHEER,
-    "walkforward": CHEER,
-    "walkforwardl": CHEER,
-    "walkforwardr": CHEER,
-    "walkbackward": CHEER,
-    "turncannedl90": CHEER_QUARTER_TURN,
-    "turncannedr90": CHEER_QUARTER_TURN,
-    "turncannedl180": CHEER_HALF_TURN,
-    "turncannedr180": CHEER_HALF_TURN,
-    "turnloopingl": CHEER,
-    "turnloopingr": CHEER,
+    "aggrowarning1": CHEER_ONCE,
+    "idlecombat1": CHEER_ONCE,
+    "turncannedl90": CHEER_TURN,
+    "turncannedr90": CHEER_TURN,
+    "turncannedl180": CHEER_TURN,
+    "turncannedr180": CHEER_TURN,
+    "turnloopingl": replace(CHEER_TURN, loop=True),
+    "turnloopingr": replace(CHEER_TURN, loop=True),
 }
 
 # 배를 깔고 엎드린 동작. 움직일 때는 평소처럼 걷고 멈추면 엎드린다.
@@ -174,12 +182,24 @@ class ClipBuilder:
         self.sources = sources
         self.vanilla = vanilla
         self.head_points = rig.points_of(HEAD_BONES)
+        self.chest = self._with_children("SpineUpperSpine")
+        self.ankles = [rig.bone_names.index(f"{side}LegAnkle") for side in "LR"]
+        feet = self._with_children("LLegAnkle") + self._with_children("RLegAnkle")
+        # 0번은 제자리에 두는 뿌리
+        self.above_ankles = [bone for bone in range(1, len(rig.bone_names)) if bone not in feet]
         self.feet = {
             "FootFront": [rig.points_of((f"hand_tip_{s}", f"hand_{s}")) for s in "lr"],
             "FootBack": [rig.points_of((f"calf_tw_03_{s}", f"calf_tw_02_{s}")) for s in "lr"],
         }
         self.stance = rig.world_from_deltas(rig.clip_deltas(sources["Idle"], np.zeros(1)))
         self.vanilla_rest = animation_world(rig, vanilla["mt_idle"])[0]
+
+    def _with_children(self, name: str) -> list[int]:
+        bones = [self.rig.bone_names.index(name)]
+        for bone, parent in enumerate(self.rig.parents):
+            if parent in bones:
+                bones.append(bone)
+        return bones
 
     def build(self, name: str, recipe: Native | Retargeted):
         """(기록할 애니메이션, 스키버 뼈 좌표)를 돌려준다."""
@@ -206,7 +226,9 @@ class ClipBuilder:
         clip = self.sources[recipe.source]
         times = np.linspace(0, duration, round(duration * recipe.frame_rate) + 1)
         extra = duration - clip.duration
-        if recipe.hold and extra > 0:
+        if recipe.pose is not None:
+            source_times = np.full_like(times, recipe.pose)
+        elif recipe.hold and extra > 0:
             start, end = recipe.hold
             source_times = np.interp(
                 times,
@@ -225,7 +247,31 @@ class ClipBuilder:
             side = world[:, self.rig.bone_names.index("Pelvis"), 0, 3]
             shift = recipe.sidestep * np.tanh(side / recipe.sidestep) - side
             world[:, 1:, 0, 3] += shift[:, None]  # 0번은 제자리에 두는 뿌리
+        if recipe.pose is not None and not recipe.hop:
+            world = self._breathe(world, times)
+        if recipe.hop:
+            phase = times / duration * max(1, round(duration / HOP_SECONDS)) % 1
+            world[:, 1:, 2, 3] += (recipe.hop * 4 * phase * (1 - phase))[:, None]
         return world
+
+    def _breathe(self, world: np.ndarray, times: np.ndarray) -> np.ndarray:
+        """발은 디딘 채 온몸을 좌우로 살랑이며 숨을 쉰다.
+        가슴 위는 통째로 움직인다. 팔과 머리가 함께 움직여 머리에 댄 손이 떨어지지 않는다."""
+        cycle = times / BREATH_SECONDS
+        inhale = (1 - np.cos(2 * np.pi * cycle)) / 2
+        body_sway = BODY_SWAY * np.sin(2 * np.pi * cycle)
+        chest_sway = CHEST_SWAY * np.sin(2 * np.pi * (cycle - CHEST_DELAY))
+
+        breathing = world.copy()
+        ankles = world[:, self.ankles][..., :3, 3].mean(axis=1)
+        _turn(breathing, self.above_ankles, ankles, _rotation("y", body_sway))
+        chest = breathing[:, self.chest[0], :3, 3].copy()
+        _turn(
+            breathing, self.chest, chest,
+            _rotation("y", chest_sway) @ _rotation("x", BREATH_LEAN * inhale),
+        )
+        breathing[:, self.chest, 2, 3] += (BREATH_RISE * inhale)[:, None]
+        return breathing
 
     def _scale_stride(self, world: np.ndarray, stride: float) -> np.ndarray:
         """대기 자세와 동작을 뼈마다 섞는다."""
@@ -379,6 +425,23 @@ class ClipBuilder:
             tracks=tracks,
             annotations=annotations,
         )
+
+
+def _rotation(axis: str, angles: np.ndarray) -> np.ndarray:
+    """게임 축을 중심으로 프레임마다 angles만큼 도는 회전. x축은 앞뒤로 젖히고 y축은 옆으로 기울인다."""
+    c, s, zero, one = np.cos(angles), np.sin(angles), np.zeros_like(angles), np.ones_like(angles)
+    rows = {
+        "x": [one, zero, zero, zero, c, -s, zero, s, c],
+        "y": [c, zero, s, zero, one, zero, -s, zero, c],
+    }
+    return np.stack(rows[axis], -1).reshape(-1, 3, 3)
+
+
+def _turn(world: np.ndarray, bones: list[int], pivots: np.ndarray, rotations: np.ndarray) -> None:
+    """뼈들을 프레임마다 pivots를 중심으로 함께 돌린다."""
+    offset = np.zeros((len(world), 1, 3, 4))
+    offset[:, 0, :, 3] = pivots
+    world[:, bones, :3] = rotations[:, None] @ (world[:, bones, :3] - offset) + offset
 
 
 def _rotation_between(rest: np.ndarray, moved: np.ndarray) -> np.ndarray:

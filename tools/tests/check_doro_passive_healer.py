@@ -63,7 +63,7 @@ def main() -> int:
     expect_contains("DoroFollowerController.psc", controller, "Self.SetPlayerTeammate(false, false)")
     expect_contains("DoroFollowerController.psc", controller, 'Self.SetActorValue("Aggression", 0.0)')
     expect_contains("DoroFollowerController.psc", controller, 'Self.SetActorValue("Assistance", 0.0)')
-    expect_contains("DoroFollowerController.psc", controller, 'Self.SetActorValue("Confidence", 0.0)')
+    expect_contains("DoroFollowerController.psc", controller, 'Self.SetActorValue("Confidence", 4.0)')
     expect_contains("DoroFollowerController.psc", controller, "if Self.GetCombatState() != 0")
     expect_contains("DoroFollowerController.psc", controller, "Self.StopCombat()")
     expect_contains("DoroFollowerController.psc", controller, "Self.StopCombatAlarm()")
@@ -98,7 +98,7 @@ def main() -> int:
     expect_contains("DoroHealer.psc", healer, "Function RunHealCheck()")
     heal_body = healer.split("Function RunHealCheck()", 1)[1]
     expect_not_contains("DoroHealer.RunHealCheck", heal_body, "RepositionNearPlayer(")
-    expect_not_contains("DoroHealer.RunHealCheck", heal_body, "KeepOffsetFromActor(")
+    expect_not_contains("DoroHealer.RunHealCheck", heal_body, "Self.KeepOffsetFromActor(")
 
     aidt = read_doro_aidt()
     if len(aidt) <= 5 or aidt[0] != 0 or aidt[1] != 0 or aidt[5] != 0:

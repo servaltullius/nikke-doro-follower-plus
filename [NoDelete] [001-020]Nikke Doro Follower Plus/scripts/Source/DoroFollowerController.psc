@@ -91,7 +91,9 @@ Function ScheduleTick(float delay)
 EndFunction
 
 Function StopTicking()
+    {틱이 없으면 세워 둔 도로롱을 풀어 줄 곳도 없으므로 자세를 함께 끝낸다.}
     UnregisterForUpdate()
+    EndHealerPoses()
 EndFunction
 
 Function ScheduleNextTick(float now)
@@ -177,12 +179,14 @@ EndFunction
 
 Function ApplyPassiveMode()
     {passive 설정의 유일한 주체. 헬퍼 스크립트는 이 값들을 건드리지 않는다.
-     충돌 해제는 호출자(ApplyCurrentMode, OnUpdate)가 먼저 적용한다.}
+     충돌 해제는 호출자(ApplyCurrentMode, OnUpdate)가 먼저 적용한다.
+     Confidence가 0이면 적을 보기만 해도 패키지와 상관없이 달아나 기다리는 자리를 떠난다.
+     4면 달아나지 않는다. Aggression이 0이라 먼저 싸우지도 않는다.}
     Self.SetGhost(true)
     Self.SetPlayerTeammate(false, false)
     Self.SetActorValue("Aggression", 0.0)
     Self.SetActorValue("Assistance", 0.0)
-    Self.SetActorValue("Confidence", 0.0)
+    Self.SetActorValue("Confidence", 4.0)
 
     if Self.GetCombatState() != 0
         Self.StopCombat()
@@ -197,14 +201,16 @@ bool Function EnsureCharacterCollisionDisabled()
 EndFunction
 
 bool Function EnsureRaisedLimbs()
-    {만세나 달리기에서 손발이 원본 동작만큼 올라가게 한다. 3D가 다시 만들어지면 풀리므로
+    {치유 포즈나 달리기에서 손발이 원본 동작만큼 올라가게 한다. 3D가 다시 만들어지면 풀리므로
      충돌 해제와 함께 재적용한다. false면 발 맞춤이 아직 준비되지 않은 것이며 다음 틱에서 다시 시도한다.}
     return DoroCollision.LiftFootIkHeightLimit(Self)
 EndFunction
 
 Function ClearPassiveMode()
+    {해산하면 맞을 수 있으므로 Confidence를 NPC 레코드의 값으로 되돌려 달아나게 한다.}
     Self.SetGhost(false)
     Self.SetPlayerTeammate(false, false)
+    Self.SetActorValue("Confidence", 0.0)
 
     if Self.GetCombatState() != 0
         Self.StopCombat()
@@ -453,6 +459,41 @@ bool Function PrepareLegacyStateForCommand()
     return ResolveLegacyState(true)
 EndFunction
 
+Function StayHere()
+    {기다리는 자리에 세운다. 함께하는 동안에는 제자리에 있는 패키지(DoroStayPackage)가 원래 자리로
+     달려가려는 기본 패키지보다 먼저 골라지므로, 보통은 따라가기만 풀면 그 자리에 선다.
+     갓 영입했거나 옛 세이브를 불러온 직후에는 아직 기본 패키지일 수 있다. 특히 해산한 채 싸움을 구경하던
+     중(엔진의 Spectator 행동)에 영입하면 게임이 EvaluatePackage 요청을 받지 않는다. 그동안은 따라붙는
+     반경을 아주 넓게 걸어 그 자리에 멈춰 두고, 패키지가 정말 바뀐 뒤에 푼다.
+     SetDontMove로 묶지는 않는다. 몸만 묶여서 걷거나 도는 동작이 제자리에서 끝나지 않는다.}
+    Self.SetDontMove(false)
+    Actor player = Game.GetPlayer()
+    if player != None
+        float radius = GetStayHoldRadius()
+        Self.KeepOffsetFromActor(player, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, radius, radius)
+    endif
+    Self.EvaluatePackage()
+    ReleaseWhenStaying()
+EndFunction
+
+float Function GetStayHoldRadius()
+    {같은 지역 어디에 있어도 따라붙지 않는 반경.}
+    return 100000.0
+EndFunction
+
+Function ReleaseWhenStaying()
+    {제자리 패키지로 바뀌었으면 따라가기를 푼다. 아직이면 바뀔 때 OnPackageStart가 다시 부른다.}
+    Package stayPackage = Game.GetFormFromFile(0x00000DA8, "AE_StellarBlade_Doro.esp") as Package
+    if stayPackage != None && Self.GetCurrentPackage() == stayPackage
+        Self.ClearKeepOffsetFromActor()
+    endif
+
+    if IsFollowing()
+        ; 푸는 사이에 동행 명령이 끼어들었다. 따라가기를 다시 건다.
+        ApplyCurrentMode()
+    endif
+EndFunction
+
 Function ApplyCurrentMode()
     Actor player = Game.GetPlayer()
 
@@ -471,8 +512,7 @@ Function ApplyCurrentMode()
 
     if IsWaiting()
         EndHealerPoses()
-        Self.ClearKeepOffsetFromActor()
-        Self.SetDontMove(true)
+        StayHere()
         Self.SetPlayerTeammate(false, false)
         return
     endif
@@ -484,6 +524,8 @@ Function ApplyCurrentMode()
         if player != None
             Self.KeepOffsetFromActor(player, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, GetFollowCatchUpRadius(), GetFollowRadius())
         endif
+        ; 미리 제자리에 있는 패키지로 바꿔 둔다. 대기 명령 때 바꾸면 늦게 바뀌는 사이에 원래 자리로 달려간다.
+        Self.EvaluatePackage()
         return
     endif
 
@@ -717,6 +759,18 @@ Event OnCombatStateChanged(Actor akTarget, int aeCombatState)
 
     if IsFollowing()
         WakeUp()
+    endif
+EndEvent
+
+Event OnPackageStart(Package akNewPackage)
+    {대기 명령보다 늦게 제자리 패키지로 바뀌었을 때 StayHere를 마무리한다.
+     1.3.0은 기다리게 할 때 몸을 묶었고, 그 상태로 저장한 세이브를 불러와도 OnLoad는 오지 않는다.
+     대신 제자리 패키지로 바뀌면서 이 이벤트가 온다. 묶기를 풀지 않으면 제자리에서 계속 뛴다.
+     그때 저장된 Confidence는 0이라 passive 설정도 다시 건다.}
+    if IsWaiting() && ResolveLegacyState(false)
+        Self.SetDontMove(false)
+        ApplyPassiveMode()
+        ReleaseWhenStaying()
     endif
 EndEvent
 

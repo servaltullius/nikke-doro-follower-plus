@@ -1,7 +1,7 @@
 {
   "name": "DoroTired",
   "description": "지친 도로롱이 엎드려 쉽니다.",
-  "priority": 2000001,
+  "priority": 2000002,
   "interruptible": true,
   "conditions": [
     {
@@ -20,5 +20,19 @@
         "formID": "DA0"
       }
     }
-  ]
+  ],
+  "functionsOnActivate": [
+    {
+      "function": "SetGraphVariable",
+      "requiredVersion": "3.0.0.0",
+      "Graph variable": {
+        "graphVariable": "bDisableHeadTrack",
+        "graphVariableType": "Bool"
+      },
+      "Value to set": {
+        "value": 0.0
+      }
+    }
+  ],
+  "runFunctionsOnLoop": false
 }
