@@ -36,8 +36,7 @@ def main() -> None:
     require(native, "RELOCATION_ID(36359, 37350)", "movement hook relocation")
     require(native, "REL::VariantOffset{ 0xF0, 0xFB, 0x0 }", "SE/AE movement hook offsets")
 
-    # The vtables guard the solver layout. The update lock is taken first, so its offset
-    # has to be right on every supported build.
+    # The vtables guard the solver layout.
     require(native, "HasVTable(object, RE::VTABLE_hkbFootIkDriver[0])", "foot IK driver guard")
     require(
         native,
@@ -49,15 +48,31 @@ def main() -> None:
         "leg.solver->maxAnkleHeight = std::numeric_limits<float>::max();",
         "foot IK height write",
     )
-    # CommonLibSSE's accessor points at a graph pointer on 1.6.629 and later. Taking
-    # that as the lock freezes the game as soon as Doro loads.
+    # A wrong lock offset freezes the game as soon as Doro loads, and it moved between game
+    # versions. It has to come from the game code, never from a version table or from
+    # CommonLibSSE's accessor, and nothing may be locked while it is unknown.
+    require(native, "g_updateLockOffset = ReadUpdateLockOffset();", "lock offset read at load")
+    require(native, "if (!g_updateLockOffset || !a_actor", "unknown lock offset guard")
     require(
         native,
-        "SKSE::RUNTIME_SSE_1_6_629, manager.get(), 0x98, 0xA0)",
-        "versioned graph update lock",
+        "REL::RelocateMember<RE::BSSpinLock>(manager.get(), *g_updateLockOffset)",
+        "graph update lock from the game code",
     )
-    if "GetRuntimeData().updateLock" in native:
-        raise AssertionError("graph update lock uses the CommonLibSSE accessor that is wrong on 1.6.629+")
+    for forbidden in ("GetRuntimeData().updateLock", "RelocateMemberIfNewer"):
+        if forbidden in native:
+            raise AssertionError(f"graph update lock depends on a version table: {forbidden}")
+
+    # CommonLibSSE reads the script VM from a fixed offset in SkyrimVM that moved in 1.7.104.
+    # Its RegisterFunction and Actor unpacking must not come back.
+    require(native, "a_vm.GetObjectHandlePolicy()", "actor unpacking with the VM of the call")
+    for forbidden in ("RegisterFunction(", "VirtualMachine::GetSingleton", "SkyrimVM::GetSingleton", "Unpack<RE::Actor"):
+        if forbidden in native:
+            raise AssertionError(f"script VM taken from a fixed offset: {forbidden}")
+
+    # The movement hook overwrites five bytes of game code at a fixed offset.
+    guard = native.index("!= kCallRel32")
+    if not guard < native.index("return false;", guard) < native.index("write_call<5>", guard):
+        raise AssertionError("movement hook writes before checking for a call instruction")
     require(native, '"LiftFootIkHeightLimit"sv', "foot IK registration")
     require(controller, "DoroCollision.LiftFootIkHeightLimit(Self)", "Doro-only foot IK call")
 

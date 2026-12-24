@@ -27,6 +27,7 @@ from clips import (  # noqa: E402
     CHEER_CLIPS,
     CLIPS,
     FLOOR_STEPS,
+    STARTLE_CLIPS,
     TIRED_CLIPS,
     ClipBuilder,
     Native,
@@ -67,6 +68,8 @@ class Submod:
     priority: int
     description: str
     faction: int | None = None
+    # 두 발로 선 채 곁의 플레이어를 올려다보면 목이 천장을 볼 만큼 꺾인다. 서는 동작은 쳐다보기를 막는다.
+    stands: bool = False
 
     def config(self, name: str) -> dict:
         def condition(kind: str, field: str, form: int) -> dict:
@@ -86,16 +89,44 @@ class Submod:
             # 상태가 바뀌면 재생 중인 동작이 끝나기를 기다리지 않고 바로 자세를 바꾼다.
             "interruptible": True,
             "conditions": conditions,
+            "functionsOnActivate": [_block_look(self.stands)],
+            # OAR은 동작이 반복될 때마다 위 함수를 다시 부른다. 폴짝 뛰기로 섞이는 동안 앞의 대기 동작이
+            # 한 바퀴를 마치면 막음이 풀리므로 끈다.
+            "runFunctionsOnLoop": False,
         }
+
+
+def _block_look(blocked: bool) -> dict:
+    """쳐다보기를 막거나 푸는 OAR 함수. OAR 3.0보다 낮으면 무시된다.
+
+    끝나는 동작이 풀지 않고 시작하는 동작이 막거나 푼다. 동작이 바뀔 때는 새 동작이 시작한 뒤에 옛 동작이
+    끝나므로, 끝날 때 풀면 서는 동작에서 서는 동작으로 이어질 때 새 동작의 막음까지 풀린다.
+
+    동작 파일의 HeadTrackingOff 이벤트로는 막지 못한다. 평소 대기를 맡는 noncombatidle.hkx의
+    이벤트 목록에 그 이름이 없어 게임에 전달되지 않는다.
+    """
+    return {
+        "function": "SetGraphVariable",
+        "requiredVersion": "3.0.0.0",
+        "Graph variable": {"graphVariable": "bDisableHeadTrack", "graphVariableType": "Bool"},
+        "Value to set": {"value": float(blocked)},
+    }
 
 
 SUBMODS = {
     "Doro": Submod(CLIPS, 2000000, "도로롱의 기본 동작입니다."),
+    "DoroStartle": Submod(
+        STARTLE_CLIPS, 2000001, "도로롱이 폴짝 뛰어 허리에 손을 얹습니다.", stands=True
+    ),
     "DoroTired": Submod(
-        TIRED_CLIPS, 2000001, "지친 도로롱이 엎드려 쉽니다.", DORO_TIRED_FACTION_FORMID
+        TIRED_CLIPS, 2000002, "지친 도로롱이 엎드려 쉽니다.", DORO_TIRED_FACTION_FORMID
     ),
     "DoroCheer": Submod(
-        CHEER_CLIPS, 2000002, "치유하는 도로롱이 두 발로 서서 응원합니다.", DORO_CHEER_FACTION_FORMID
+        CHEER_CLIPS,
+        2000003,
+        "치유하는 도로롱이 허리에 손을 얹고 섭니다.",
+        DORO_CHEER_FACTION_FORMID,
+        stands=True,
     ),
 }
 
@@ -124,8 +155,9 @@ def load_builder(source: Path, skeever: Path, library) -> ClipBuilder:
         path.stem.lower(): library.load_skyrim_animation(str(path))
         for path in sorted((skeever / "animations").glob("*.hkx"))
     }
-    if set(vanilla) != set(CLIPS):
-        raise ValueError(f"바닐라 동작 구성이 다릅니다: {sorted(set(vanilla) ^ set(CLIPS))}")
+    replaced = {**CLIPS, **STARTLE_CLIPS}
+    if set(vanilla) != set(replaced):
+        raise ValueError(f"바닐라 동작 구성이 다릅니다: {sorted(set(vanilla) ^ set(replaced))}")
     names = {
         recipe.source
         for submod in SUBMODS.values()

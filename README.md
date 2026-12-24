@@ -1,6 +1,6 @@
 # Nikke Doro Follower Plus
 
-현재 버전: **1.3.0**
+현재 버전: **1.3.1**
 
 Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다. 전용 추종·대기·해산 상태, 소지품 및 보관함 대화, 수동 전투를 유발하지 않는 passive 동작, 자동 회복과 뒤처짐 복구를 제공합니다.
 
@@ -8,7 +8,7 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 
 - 도로롱 전용 동행·대기·재동행·해산 대화
 - 비전투형·피해 면역 동행 설정
-- 플레이어 체력이 75% 이하로 떨어지면 두 발로 서서 응원하며 치유. 여섯 번 치유하면 지쳐서 엎드려 쉽니다.
+- 플레이어 체력이 75% 이하로 떨어지면 멈춰 서서 허리에 손을 얹고 치유. 여섯 번 치유하면 지쳐서 엎드려 쉽니다.
 - 원거리 또는 접근 불가 상황의 자동 위치 복구
 - 별도 보관함과 도로롱 본체 인벤토리
 - 도로롱 전용 반복 음성
@@ -21,17 +21,21 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 - 직접 마스터: `Skyrim.esm`
 - SKSE64
 - Address Library for SKSE Plugins
-- [Open Animation Replacer](https://www.nexusmods.com/skyrimspecialedition/mods/92109). **1.2.0부터 필수입니다.** 없으면 도로롱의 몸이 심하게 찢어져 보입니다.
+- 게임 버전이 1.6.1130보다 낮으면 [Backported Extended ESL Support](https://www.nexusmods.com/skyrimspecialedition/mods/106441)(BEES). 도로롱 ESP가 1.6.1130에서 추가된 형식을 씁니다.
+- [Open Animation Replacer](https://www.nexusmods.com/skyrimspecialedition/mods/92109). **1.2.0부터 필수입니다.** 없으면 도로롱의 몸이 심하게 찢어져 보입니다. 3.0 이상을 권합니다. 그보다 낮으면 기다리던 도로롱이 폴짝 뛰어 설 때, 곁에 선 플레이어를 올려다보느라 고개가 뒤로 젖혀집니다.
+
+자유 카메라(`tfc`)로 싸움을 보면 게임이 꺼질 수 있습니다. 게임 자체의 결함이라 도로롱이 없어도 생깁니다. 자유 카메라를 자주 쓴다면 이를 고치는 [Crash Fix Compendium](https://www.nexusmods.com/skyrimspecialedition/mods/198155)을 권합니다. 도로롱 모드에 필요한 것은 아닙니다.
 
 ## 설치
 
-1. `Nikke Doro Follower Plus - 1.3.0.zip`을 MO2로 설치합니다.
+1. `Nikke Doro Follower Plus - 1.3.1.zip`을 MO2로 설치합니다.
 2. 모드와 `AE_StellarBlade_Doro.esp`를 활성화합니다.
 3. 화이트런의 벨레쏘어 잡화점에서 도로롱과 대화합니다.
 
 ### 도로롱의 치유
 
-- 체력이 75% 이하이고 도로롱이 가까이 있으면, 도로롱이 두 발로 일어서고 잠시 뒤부터 3초마다 치유합니다. 한 번에 최대 체력의 15%(30~60)를 회복합니다.
+- 체력이 75% 이하이고 도로롱이 가까이 있으면, 도로롱이 그 자리에 멈춰 두 발로 일어서 한 손은 허리에, 한 손은 머리 뒤에 댑니다. 잠시 뒤부터 3초마다 치유하고, 한 번에 최대 체력의 15%(30~60)를 회복합니다.
+- 서서 치유하는 동안에는 따라오지 않습니다. 플레이어가 250유닛쯤 더 멀어지면 네발로 따라 달리고, 이때는 치유하지 않습니다. 플레이어가 걸음을 늦추면 다시 멈춰 치유합니다.
 - 여섯 번 치유하면 지쳐서 엎드립니다. 지친 채로 따라올 때는 네발로 걷고, 멈추면 엎드립니다. 1분쯤 쉬면 다시 일어나고, 2분이면 기운이 다 찹니다. 게임에서 한 시간을 자거나 기다려도 다 찹니다. 쉬는 중에 대기나 해산을 시켜도 남은 휴식은 그대로입니다.
 - 도로롱의 **소지품**에 음식을 넣어 두면 지쳤을 때 하나를 꺼내 먹고 바로 기운을 되찾습니다. 술과 물약은 먹지 않습니다. 맡겨 둔 **보관함**의 음식은 건드리지 않습니다.
 - 예전처럼 쉬지 않고 치유하게 하려면 "쉬지 말고 계속 치유해 줘, 도로롱."을 고릅니다. "이제 지치면 쉬어도 돼, 도로롱."으로 되돌립니다.
@@ -52,9 +56,9 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 - `fix_doro_nif.py`: 도로롱 머리 NIF의 골격 이름 보정 도구
 - `tools/stage_doro_papyrus.py`: Papyrus 소스 11개를 UTF-8 BOM 형식으로 컴파일 입력에 동기화
 - `skse/DoroCollision/`: 도로롱의 캐릭터 간 충돌을 끄고, 발 맞춤이 도로롱의 손발을 끌어내리지 않게 하는 CommonLibSSE-NG 플러그인
-- `tools/build_doro_native.py`, `tools/doro_native/`: 원본 모델과 동작으로 `EMBody.nif`와 OAR 동작(기본 35개, 치유 포즈 20개, 지친 자세 4개)을 만드는 도구
+- `tools/build_doro_native.py`, `tools/doro_native/`: 원본 모델과 동작으로 `EMBody.nif`와 OAR 동작(평소 35개, 치유 포즈 10개, 지친 자세 4개)을 만드는 도구
 - `tools/tests/check_doro_*.py`: 소스, ESP, 동작 파일 회귀 검사
-- `tools/package_doro_release.py`: `VERSION`에 맞춘 84파일 MO2 ZIP 생성 및 무결성 확인
+- `tools/package_doro_release.py`: `VERSION`에 맞춘 75파일 MO2 ZIP 생성 및 무결성 확인
 
 `.wine-papyrus`, 외부 Papyrus/CommonLibSSE-NG 참고 소스, 임시 컴파일 결과, 과거 ZIP과 MO2의 로컬 `meta.ini`는 저장소에 포함하지 않습니다.
 
@@ -107,7 +111,7 @@ python3 tools/build_doro_native.py \
   --pynifly /path/to/PyNifly
 ```
 
-동작마다 쓴 파일을 다시 읽어 원본과의 오차, 바닥 뚫림과 들뜸, 옆 이탈, 이벤트를 검사하고 하나라도 어긋나면 실패하며, 이때 기존 파일은 바뀌지 않습니다. 몸 메시와 동작은 한 쌍이므로 항상 함께 배포합니다. 어떤 원본 동작을 어디에 쓰는지는 `tools/doro_native/clips.py`의 `CLIPS`, `CHEER_CLIPS`, `TIRED_CLIPS` 표에 있습니다.
+동작마다 쓴 파일을 다시 읽어 원본과의 오차, 바닥 뚫림과 들뜸, 옆 이탈, 이벤트를 검사하고 하나라도 어긋나면 실패하며, 이때 기존 파일은 바뀌지 않습니다. 몸 메시와 동작은 한 쌍이므로 항상 함께 배포합니다. 어떤 원본 동작을 어디에 쓰는지는 `tools/doro_native/clips.py`의 `CLIPS`, `STARTLE_CLIPS`, `CHEER_CLIPS`, `TIRED_CLIPS` 표에 있습니다.
 
 ## 검증과 패키징
 
@@ -121,7 +125,7 @@ python3 tools/build_doro_native.py \
 )
 ```
 
-검사가 하나라도 실패하면 패키징하지 않습니다. 패키징도 몸 메시와 동작이 빌드가 검증한 내용 그대로인지 `tools/doro_native/outputs.sha256`으로 다시 확인합니다.
+`check_doro_game_code.py`는 DLL이 게임 코드를 읽는 부분을 따로 컴파일해 시험하므로 clang++나 g++가 필요합니다. 검사가 하나라도 실패하면 패키징하지 않습니다. 패키징도 몸 메시와 동작이 빌드가 검증한 내용 그대로인지 `tools/doro_native/outputs.sha256`으로 다시 확인합니다.
 
 같은 버전의 ZIP을 검증 후 다시 생성할 때만 `--replace`를 명시합니다. 기존 ZIP은 새 ZIP이 완성되고 검증될 때까지 보존됩니다.
 
@@ -129,7 +133,7 @@ python3 tools/build_doro_native.py \
 python3 tools/package_doro_release.py --replace
 ```
 
-패키징 도구는 저장소 PSC와 컴파일 스테이징, 컴파일 출력 PEX와 설치 PEX가 모두 일치하고 컴파일 출력이 최신인지 먼저 확인합니다. ESP도 현재 빌더와 원본 `.esp.bak`보다 최신이어야 합니다. 그 다음 아래 런타임 파일 84개만 포함하고, ZIP 안의 모든 파일이 현재 모드 폴더와 바이트 단위로 같은지 확인합니다.
+패키징 도구는 저장소 PSC와 컴파일 스테이징, 컴파일 출력 PEX와 설치 PEX가 모두 일치하고 컴파일 출력이 최신인지 먼저 확인합니다. ESP도 현재 빌더와 원본 `.esp.bak`보다 최신이어야 합니다. 그 다음 아래 런타임 파일만 포함하고, ZIP 안의 모든 파일이 현재 모드 폴더와 바이트 단위로 같은지 확인합니다.
 
 - `AE_StellarBlade_Doro.esp`
 - `scripts/Doro*.pex` 11개
@@ -139,8 +143,8 @@ python3 tools/package_doro_release.py --replace
 - `Sound/FX/DORO_V002_LP.wav`
 - `Textures/SB_Doro/CH_NPC_Dororog_A.dds`
 - `SKSE/Plugins/DoroCollision.dll`
-- `Meshes/actors/skeever/animations/OpenAnimationReplacer/NikkeDoroFollowerPlus/`의 설정 4개와 동작 59개
+- `Meshes/actors/skeever/animations/OpenAnimationReplacer/NikkeDoroFollowerPlus/`의 설정 5개와 동작 49개
 
 ESP의 `HEDR` 버전은 플러그인 파일 형식 값이며 모드 버전이 아닙니다. 배포 버전의 권위는 `VERSION`, Git 태그와 ZIP 파일명입니다.
 
-자동 검사는 실게임이나 기존 세이브 검증을 대체하지 않습니다. 1.1.4의 플레이어-도로롱 충돌 제거와 1.1.5의 루프음 단일 재생·틱 경량화는 사용자 환경에서 정상 동작한다는 실게임 테스트 결과를 받았습니다. 1.2.0의 몸 메시와 동작 35개는 드래곤스리치에서 동작마다 재생해 형태를 확인했고, 따라오기의 걷기와 속보, 전력 달리기, 비틀거림, 쳐다보기, 계단, 쓰러졌다 일어나기, 수영은 실제 행동으로도 확인했습니다. 공격은 따라다니는 동안 나오지 않아, 시험용으로 싸우게 만들어 확인했습니다. 1.3.0의 치유 포즈, 지침, 간식, 쉬지 않기, 대기 전환, 지역 이동은 1.1.5로 저장한 세이브로 게임에서 확인했습니다. 다만 구 세이브 이전·외부 팔로워 시스템 충돌·다층 지형·장시간 플레이가 모두 별도 시나리오로 확인됐다는 의미는 아닙니다.
+자동 검사는 실게임이나 기존 세이브 검증을 대체하지 않습니다. 1.1.4의 플레이어-도로롱 충돌 제거와 1.1.5의 루프음 단일 재생·틱 경량화는 사용자 환경에서 정상 동작한다는 실게임 테스트 결과를 받았습니다. 1.2.0의 몸 메시와 동작 35개는 드래곤스리치에서 동작마다 재생해 형태를 확인했고, 따라오기의 걷기와 속보, 전력 달리기, 비틀거림, 쳐다보기, 계단, 쓰러졌다 일어나기, 수영은 실제 행동으로도 확인했습니다. 공격은 따라다니는 동안 나오지 않아, 시험용으로 싸우게 만들어 확인했습니다. 1.3.0의 치유 포즈, 지침, 간식, 쉬지 않기, 대기 전환, 지역 이동은 1.1.5로 저장한 세이브로 게임에서 확인했습니다. 1.3.1의 멈춰 서서 하는 치유와 대기도 같은 세이브로 확인했고, 대기는 게임 1.5.97, 1.6.1170, 1.7.104에서 30번씩 시켜 확인했습니다. 다만 구 세이브 이전·외부 팔로워 시스템 충돌·다층 지형·장시간 플레이가 모두 별도 시나리오로 확인됐다는 의미는 아닙니다.

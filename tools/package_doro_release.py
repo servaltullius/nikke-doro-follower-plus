@@ -85,13 +85,20 @@ SKEEVER_CLIPS = (
     "walkforwardr",
 )
 
-# 상태에 따라 덮어쓰는 동작. 없는 이름은 기본 동작을 쓴다.
+# 폴짝 뛰어 서는 동작. 도는 동안 플레이어를 쳐다보지 않게 하는 하위 모드에 따로 둔다.
+STARTLE_CLIPS = ("aggrowarning1", "idlecombat1")
+# 상태에 따라 덮어쓰는 동작. 없는 이름은 평소 동작을 쓴다.
 TIRED_CLIPS = ("aggrowarning1", "combatidle", "idlecombat1", "mt_idle")
 CHEER_CLIPS = (
     *TIRED_CLIPS,
-    *(clip for clip in SKEEVER_CLIPS if clip.startswith(("run", "trot", "turn", "walk"))),
+    *(clip for clip in SKEEVER_CLIPS if clip.startswith("turn")),
 )
-OAR_SUBMODS = {"Doro": SKEEVER_CLIPS, "DoroTired": TIRED_CLIPS, "DoroCheer": CHEER_CLIPS}
+OAR_SUBMODS = {
+    "Doro": tuple(clip for clip in SKEEVER_CLIPS if clip not in STARTLE_CLIPS),
+    "DoroStartle": STARTLE_CLIPS,
+    "DoroTired": TIRED_CLIPS,
+    "DoroCheer": CHEER_CLIPS,
+}
 
 PACKAGE_ENTRIES = (
     "AE_StellarBlade_Doro.esp",

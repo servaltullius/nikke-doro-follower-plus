@@ -12,5 +12,19 @@
         "formID": "800"
       }
     }
-  ]
+  ],
+  "functionsOnActivate": [
+    {
+      "function": "SetGraphVariable",
+      "requiredVersion": "3.0.0.0",
+      "Graph variable": {
+        "graphVariable": "bDisableHeadTrack",
+        "graphVariableType": "Bool"
+      },
+      "Value to set": {
+        "value": 0.0
+      }
+    }
+  ],
+  "runFunctionsOnLoop": false
 }

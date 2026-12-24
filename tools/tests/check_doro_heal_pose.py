@@ -1,13 +1,19 @@
 """기운 치유가 약속대로 움직이는지 확인한다.
 
 DoroHealer.psc를 파이썬으로 옮겨 가상 시간으로 돌린다(papyrus_sim.py).
-1. 두 발로 선 뒤에만 치유하고, 필요가 없어지면 내려온다
+1. 그 자리에 멈춰 포즈를 잡은 뒤에만 치유하고, 필요가 없어지면 다시 따라간다.
+   서 있는 동안에만 플레이어를 쳐다보지 않는다(곁에서 올려다보면 목이 꺾인다).
+   달려서 따라오는 동안에는 세우지도 치유하지도 않고, 플레이어가 멀어지면 풀어 준다
 2. 여섯 번 치유하면 엎드려 쉬고, 절반이 풀리면 다시 일어난다
 3. 지쳤을 때 소지품의 음식 하나만 먹고 바로 회복한다. 술과 독약은 먹지 않는다
 4. 쉬지 않기로 바꾸면 지치지 않고, 지쳐 있었다면 바로 일어난다
 5. 대기나 해산으로 틱이 멈추면 어떤 순간에 명령이 와도 자세가 남거나 치유가 들어가지 않는다.
-   지친 채 대기나 해산을 거쳐도 남은 휴식은 그대로다
-6. 게임을 다시 켜 실제 시간이 0으로 돌아가도 치유가 멈추지 않는다
+   지친 채 대기나 해산을 거쳐도 남은 휴식은 그대로다. 명령이 치유 검사 도중에 끼어들어도 명령대로 멈추거나 풀린다.
+   함께하는 동안에는 제자리에 있는 패키지라, 대기하면 플레이어가 멀리 가도 걸어가려 하지 않는다(몸만 묶으면 제자리에서 뛴다)
+   아직 원래 자리로 가는 패키지인데 싸움을 구경하던 중이라 바뀌지 않아도 그동안 달려가지 않는다
+6. 1.3.0에서 대기시켜 몸이 묶인 채 저장된 도로롱은 불러와 제자리 패키지로 바뀔 때나 다음 명령 때 묶기가 풀린다
+   동행하거나 기다리는 동안에는 겁내지 않아 적을 보고 달아나지 않고, 해산하면 원래 값으로 돌아간다
+7. 게임을 다시 켜 실제 시간이 0으로 돌아가도 치유가 멈추지 않는다
 그리고 상태 팩션이 ESP, 대화 조건, OAR 설정에서 같은 레코드를 가리키는지 대조한다.
 """
 
@@ -15,6 +21,7 @@ from __future__ import annotations
 
 from itertools import product
 import json
+from math import sqrt
 from pathlib import Path
 import struct
 import sys
@@ -28,7 +35,11 @@ from check_doro_tick_robustness import function_body, read_source, strip_comment
 from papyrus_sim import load_script  # noqa: E402
 
 ACTIVE, WAIT, CHEER, TIRED, TIRELESS = "동행", "대기", "서기", "지침", "쉬지 않기"
+KEEP, FREE, HELD, LOOK = "따라가기 걸기", "따라가기 풀기", "묶기", "쳐다보기"
+STAY_PACKAGE = "제자리 패키지"
+FOLLOW_RADIUS = 48  # 평소 이만큼 가까워지면 멈춘다
 TIME_SCALE = 20
+COWARDLY, FOOLHARDY = 0.0, 4.0  # Confidence. 0은 적을 보면 늘 달아나고 4는 달아나지 않는다
 
 
 class Item:
@@ -52,15 +63,29 @@ class World:
         self.real, self.game, self.health = 100.0, 1.0, health
         self.factions, self.items, self.heals = {ACTIVE}, [], []
         self.distance, self.notices, self.on_join = 100.0, [], lambda faction, joined: None
-        self.on_measure = lambda: None
-        self.script = load_script(
-            "DoroHealer.psc",
-            {"Self": self, "Utility": self, "Game": self, "Debug": self},
-        )
+        self.x, self.speed = 0.0, 0.0
+        self.follow, self.locked, self.staying, self.looking = FOLLOW_RADIUS, False, False, True
+        self.on_measure, self.confidence = lambda: None, FOOLHARDY
+        self.package_ready, self.package_events = 0.0, []  # 이때까지는 골라 달라고 해도 패키지가 바뀌지 않는다
+        names = {name: self for name in ("Self", "Utility", "Game", "Debug", "Math", "DoroCollision")}
+        self.teleport = load_script("DoroAutoTeleport.psc", names)
+        self.teleport.update(DoroActiveFaction=ACTIVE, DoroWaitFaction=WAIT)
+        self.script = load_script("DoroHealer.psc", names)
         self.script.update(
             DoroActiveFaction=ACTIVE, DoroWaitFaction=WAIT, DoroCheerFaction=CHEER,
             DoroTiredFaction=TIRED, DoroTirelessFaction=TIRELESS, DrinkSound="마시는 소리",
         )
+        nothing = lambda *args: None
+        self.controller = load_script(
+            "DoroFollowerController.psc", {**names, "UnregisterForUpdate": nothing, "RegisterForSingleUpdate": nothing}
+        )
+        self.controller.update(DoroActiveFaction=ACTIVE, DoroWaitFaction=WAIT)
+        for name in ("SetGhost", "SetPlayerTeammate"):
+            setattr(self, name, nothing)
+        self.health = 1.0  # 다치기 전의 평소 검사 한 번
+        self.script["RunHealCheck"]()
+        self.pass_time(1)
+        self.health = health
 
     # 시계와 화면
     def GetCurrentRealTime(self): return self.real
@@ -72,6 +97,62 @@ class World:
     def IsInFaction(self, faction): return faction in self.factions
     def RemoveFromFaction(self, faction): self.factions.discard(faction)
     def GetDistance(self, other): return self.distance
+    def GetPositionX(self): return self.x
+    def GetPositionY(self): return 0.0
+    def sqrt(self, value): return sqrt(value)
+    def IsCheering(self): return CHEER in self.factions
+    def RefreshFollowMode(self): self.teleport["RefreshFollowMode"]()
+    def EndPoses(self): self.script["EndPoses"]()
+    def ApplyCurrentMode(self): self.controller["ApplyCurrentMode"]()
+    def SetCharacterCollisionDisabled(self, actor, disabled): return True
+    def LiftFootIkHeightLimit(self, actor): return True
+    def Is3DLoaded(self): return True
+    def GetCombatState(self): return 0
+
+    def SetActorValue(self, name, value):
+        if name == "Confidence":
+            self.confidence = value
+
+    def GetFormFromFile(self, formid, plugin):
+        return STAY_PACKAGE if (formid | 0x01000000, plugin) == (rebuild.DORO_STAY_PACKAGE_FORMID, package.ESP_PATH.name) else None
+
+    def GetCurrentPackage(self): return STAY_PACKAGE if self.staying else "기본 패키지"
+
+    def EvaluatePackage(self):
+        """요청만 한다. 전투 직후면 나중에 바뀐다."""
+        if self.real >= self.package_ready and self.staying != (ACTIVE in self.factions):
+            self.staying = not self.staying
+            self.package_events.append(self.GetCurrentPackage())
+
+    def ClearKeepOffsetFromActor(self):
+        assert WAIT not in self.factions or self.staying, "제자리 패키지로 바뀌기 전에 풀어서 원래 자리로 달려갑니다"
+        self.on_join(FREE, False)
+        self.follow = None
+        self.on_join(FREE, True)
+
+    @property
+    def wants_to_walk(self) -> bool:
+        """따라붙기 반경 안이면 멈춘다. 따라가기를 풀면 패키지를 따른다. 제자리 패키지가 아니면 원래 자리로 달려간다."""
+        return not self.staying if self.follow is None else self.distance > self.follow
+
+    @property
+    def held(self) -> bool:
+        return self.locked or not self.wants_to_walk
+
+    def KeepOffsetFromActor(self, target, x, y, z, angle_x, angle_y, angle_z, catch_up, follow):
+        self.on_join(KEEP, False)
+        self.follow = follow
+        self.on_join(KEEP, True)
+
+    def SetDontMove(self, locked):
+        self.on_join(HELD, False)
+        self.locked = locked
+        self.on_join(HELD, True)
+
+    def SetHeadTracking(self, looking):
+        self.on_join(LOOK, False)
+        self.looking = looking
+        self.on_join(LOOK, True)
 
     def IsInCombat(self): return False
     def GetNumItems(self): return len(self.items)
@@ -95,16 +176,32 @@ class World:
     def RestoreActorValue(self, name, amount):
         assert CHEER in self.factions, "서 있지 않은데 치유했습니다"
         assert ACTIVE in self.factions and WAIT not in self.factions, "명령 뒤에 치유했습니다"
+        assert self.held or not self.speed, "움직이는데 치유했습니다"
+        assert not self.looking, "치유 포즈에서 플레이어를 올려다봅니다"
         self.heals.append(round(self.real, 2))
 
     def stop(self, state: str | None) -> None:
         """대기(WAIT)나 해산(None) 명령."""
-        self.factions = self.factions | {state} if state else self.factions - {ACTIVE}
-        self.script["EndPoses"]()
+        self.controller["WaitHere" if state else "DismissFollower"]()
+
+    def obeys(self, state: str | None) -> bool:
+        """대기하면 제자리 패키지로 그 자리에 있고, 해산하면 기본 패키지대로 돌아다닌다. 어느 쪽도 묶지 않는다.
+        기다리는 동안에만 적을 보고도 달아나지 않는다."""
+        calm = self.confidence == (FOOLHARDY if state else COWARDLY)
+        return self.follow is None and not self.locked and self.staying == bool(state) and self.looking and calm
 
     def pass_time(self, seconds: float) -> None:
+        assert self.looking != self.IsCheering(), "서 있을 때만 쳐다보지 않아야 합니다"
+        assert not (self.locked and self.wants_to_walk), "몸만 묶여서 제자리에서 뜁니다"
+        assert WAIT not in self.factions or not self.wants_to_walk, "기다리지 않고 원래 자리로 달려갑니다"
         self.real += seconds
+        self.x += seconds * self.speed * (not self.held)
         self.game += seconds * TIME_SCALE / 86400
+        if self.package_ready and self.real >= self.package_ready:  # 엔진이 밀린 패키지를 스스로 다시 고른다
+            self.package_ready = 0.0
+            self.EvaluatePackage()
+        while self.package_events:
+            self.controller["OnPackageStart"](self.package_events.pop(0))
 
     def run(self, seconds: float, until=lambda world: False) -> float:
         """컨트롤러의 틱처럼 돌린다. 걸린 시간을 돌려준다."""
@@ -134,6 +231,76 @@ def pose_comes_first() -> None:
         world.distance = distance
         world.run(10)
         assert not world.heals and CHEER not in world.factions, f"치유하면 안 됩니다 {health, distance}"
+
+
+def stands_in_place() -> None:
+    world = World()
+    world.speed, began = 18, world.real  # 게임에서 잰 걸음. 이대로 두면 플레이어 곁에 올 때까지 한참 걷는다
+    world.run(5, until=lambda w: w.heals)
+    assert world.held and world.heals[0] - began <= 1.6, f"걸어오던 도로롱의 첫 치유 {world.heals}"
+    world.run(3.5)
+    world.follow, count = FOLLOW_RADIUS, len(world.heals)  # 지역 이동 같은 다른 처리가 따라가기를 되돌렸다
+    world.run(5, until=lambda w: w.held)
+    assert world.held and CHEER in world.factions, "풀린 뒤 다시 세우지 않습니다"
+    world.run(5)
+    assert len(world.heals) > count, "다시 세운 뒤 치유하지 않습니다"
+    world.health = 1.0
+    world.run(4, until=lambda w: CHEER not in w.factions)
+    assert world.follow == FOLLOW_RADIUS and CHEER not in world.factions, "다 나았는데 세워 두었습니다"
+
+
+def follows_runner() -> None:
+    for speed in (170, 370):  # 속보와 전력 달리기
+        world = World()
+        world.speed = speed
+        world.pass_time(1)
+        world.run(20, until=lambda w: w.held or CHEER in w.factions)
+        assert not world.held and CHEER not in world.factions, f"달려오는데 세웠습니다 {speed}"
+        world.speed, stopped = 0, world.real
+        world.run(5, until=lambda w: CHEER in w.factions)
+        assert world.real - stopped <= 1.1, f"멈춘 뒤 서기까지 {world.real - stopped:.1f}초"
+        world.run(5, until=lambda w: w.heals)
+        assert world.heals[0] - stopped <= 1.9, f"멈춘 뒤 첫 치유 {world.heals[0] - stopped:.1f}초"
+
+        world.distance += 200  # 곁에서 움직이는 정도로는 풀지 않는다
+        world.run(4, until=lambda w: not w.held)
+        assert world.held and CHEER in world.factions, "가까이 있는데 풀었습니다"
+        world.distance += 200
+        left = world.real
+        world.run(5, until=lambda w: CHEER not in w.factions)
+        assert world.real - left <= 0.6 and world.follow == FOLLOW_RADIUS, "멀어졌는데 풀어 주지 않습니다"
+        world.speed, count = speed, len(world.heals)
+        world.run(5)
+        assert len(world.heals) == count and not world.held, "쫓아가는데 다시 세웠습니다"
+        world.speed, world.distance = 18, 100
+        world.run(4)
+        assert len(world.heals) > count, "따라잡은 뒤 치유하지 않습니다"
+
+
+def teleport_leaves_healer_alone() -> None:
+    for cheering, distance in product((True, False), (300, 700)):
+        world = World()
+        world.distance, calls = distance, []
+        if cheering:
+            world.run(3)
+        record = {
+            name: (lambda *args, name=name: calls.append(name))
+            for name in ("SetDontMove", "EvaluatePackage", "MoveTo", "ClearKeepOffsetFromActor", "KeepOffsetFromActor")
+        }
+        doro = type("Doro", (), {
+            **{name: staticmethod(call) for name, call in record.items()},
+            **{name: staticmethod(getattr(world, name)) for name in ("IsInFaction", "GetDistance", "IsInCombat", "IsCheering")},
+            "GetPositionZ": staticmethod(lambda: 0.0), "Is3DLoaded": staticmethod(lambda: True),
+        })()
+        world.GetPositionZ = lambda: 0.0
+        module = load_script("DoroAutoTeleport.psc", {
+            "Self": doro, "Game": world, "Math": type("Math", (), {"abs": staticmethod(abs)}),
+            "DoroCollision": type("Native", (), {"SetCharacterCollisionDisabled": staticmethod(lambda *_: True)}),
+        })
+        module.update(DoroActiveFaction=ACTIVE, DoroWaitFaction=WAIT)
+        for _ in range(10):
+            module["RunTeleportCheck"]()
+        assert bool(calls) != cheering, f"치유 중 {cheering}, 거리 {distance}: 순간이동 모듈의 호출 {calls[:4]}"
 
 
 def gets_tired_and_rests() -> None:
@@ -182,19 +349,36 @@ def tireless_never_rests() -> None:
 
 
 def stops_cleanly() -> None:
-    for state, stop, moment in product((CHEER, TIRED), (WAIT, None), (False, True)):
+    for state, stop, moment in product((LOOK, CHEER, KEEP, TIRED), (WAIT, None), (False, True)):
         world = World()
 
         def command(faction, joined, world=world, state=state, stop=stop, moment=moment) -> None:
-            """검사가 자세 팩션을 넣기 직전이나 직후에 대기나 해산 명령이 끼어든다."""
+            """검사가 따라가기를 바꾸거나 자세 팩션을 넣기 직전이나 직후에 대기나 해산 명령이 끼어든다."""
             if (faction, joined) == (state, moment):
+                world.on_join = lambda faction, joined: None
                 world.stop(stop)
 
         world.on_join = command
         world.run(60, until=lambda w: not w.script["IsActiveFollower"]())
         assert not world.script["IsActiveFollower"](), "명령이 끼어들지 않았습니다"
         assert not world.factions & {CHEER, TIRED}, f"명령 뒤에 자세가 남았습니다 {state, stop, moment}"
+        assert world.obeys(stop), f"명령대로 멈추거나 풀리지 않습니다 {state, stop, moment}"
 
+    for change, stop, moment in product((LOOK, HELD, KEEP), (WAIT, None), (False, True)):
+        world = World()
+        world.run(5, until=lambda w: w.heals)
+        world.health = 1.0
+
+        def command(event, done, world=world, change=change, stop=stop, moment=moment) -> None:
+            """다 나아서 풀어 주는 순간에 명령이 끼어든다."""
+            if (event, done) == (change, moment):
+                world.on_join = lambda event, done: None
+                world.stop(stop)
+
+        world.on_join = command
+        world.run(5, until=lambda w: not w.script["IsActiveFollower"]())
+        assert not world.script["IsActiveFollower"](), "명령이 끼어들지 않았습니다"
+        assert world.obeys(stop), f"풀어 주는 순간의 명령 {change, stop, moment}"
 
     for stop in (WAIT, None):
         world = World()
@@ -210,13 +394,79 @@ def waiting_does_not_skip_rest() -> None:
         tired_at = world.real
         world.stop(stop)
         assert TIRED not in world.factions, "명령 뒤에 엎드린 자세가 남았습니다"
+        assert world.obeys(stop), f"명령대로 멈추거나 풀리지 않습니다 {stop}"
         world.pass_time(pause)
-        world.factions = (world.factions | {ACTIVE}) - {WAIT}
+        world.controller["StartFollowing"]()
+        assert world.follow == FOLLOW_RADIUS and not world.locked, "다시 동행했는데 따라가지 않습니다"
+        assert world.confidence == FOOLHARDY, "동행 중에 적을 보면 달아납니다"
         world.run(1)
         assert (TIRED in world.factions) == (pause < low), f"{stop} {pause}초 뒤 다시 동행했을 때의 자세"
         world.run(120, until=lambda w: len(w.heals) > 6)
         rest = world.heals[6] - tired_at
         assert low <= rest <= high, f"{stop} {pause}초 뒤 다시 치유 {rest:.1f}초"
+
+
+def waits_without_package_change() -> None:
+    for start in ("StartFollowing", "ApplyCurrentMode"):  # 다시 동행했을 때와 불러왔을 때
+        world = World(health=1.0)
+        world.controller[start]()
+        world.pass_time(1)
+        assert world.staying and world.follow == FOLLOW_RADIUS, f"동행 중인데 원래 자리로 가려 합니다 {start}"
+        world.package_ready = float("inf")  # 싸움이 이어져 패키지를 바꿀 수 없다
+        world.stop(WAIT)
+        assert world.obeys(WAIT), f"패키지가 바뀌어야만 기다립니다 {start}"
+        world.controller["StartFollowing"]()
+        assert world.follow == FOLLOW_RADIUS and world.staying, "다시 따라오지 않습니다"
+
+
+def waits_through_late_package() -> None:
+    for delay, distance in product((0, 0.5, 2, 10), (50, 800)):
+        world = World(health=1.0)
+        world.distance, world.speed, world.package_ready = distance, 240, world.real + delay
+        world.stop(WAIT)
+        start = world.x
+        for _ in range(round(delay * 10) + 5):
+            world.pass_time(0.1)
+        assert world.x == start and world.obeys(WAIT), f"패키지가 {delay}초 늦게 바뀔 때의 대기 {distance}"
+
+    for resume_after in (0.5, 2.5):  # 바뀌기 전과 뒤에 다시 동행한다
+        world = World(health=1.0)
+        world.package_ready = world.real + 2
+        world.stop(WAIT)
+        world.pass_time(resume_after)
+        world.controller["StartFollowing"]()
+        world.pass_time(3)
+        assert world.follow == FOLLOW_RADIUS, "늦게 바뀐 패키지 때문에 다시 동행해도 따라가지 않습니다"
+
+    for event, moment in product((HELD, FREE), (False, True)):
+        world = World(health=1.0)
+        world.package_ready = world.real + 2
+        world.stop(WAIT)
+
+        def command(happened, done, world=world, event=event, moment=moment) -> None:
+            """패키지가 바뀌어 마무리하는 도중에 동행 명령이 끼어든다."""
+            if (happened, done) == (event, moment):
+                world.on_join = lambda happened, done: None
+                world.controller["StartFollowing"]()
+
+        world.on_join = command
+        world.pass_time(3)
+        assert WAIT not in world.factions, "명령이 끼어들지 않았습니다"
+        assert world.follow == FOLLOW_RADIUS, f"마무리 도중의 동행 명령 {event, moment}"
+
+
+def frees_locked_saves() -> None:
+    commands = (("OnPackageStart", WAIT), ("ApplyCurrentMode", WAIT), ("StartFollowing", ACTIVE), ("DismissFollower", None))
+    for command, state in commands:
+        world = World(health=1.0)
+        world.factions.add(WAIT)
+        world.follow, world.locked, world.confidence = None, True, COWARDLY  # 1.3.0의 대기
+        world.EvaluatePackage()  # 불러오면 엔진이 제자리 패키지를 고르고 OnPackageStart를 보낸다
+        world.controller[command](*[STAY_PACKAGE] * (command == "OnPackageStart"))
+        if state == ACTIVE:
+            assert world.follow == FOLLOW_RADIUS and not world.locked, "옛 대기를 풀어도 묶여 있습니다"
+        else:
+            assert world.obeys(state), f"옛 대기가 묶이거나 달아나는 채로 남습니다 {command}"
 
 
 def survives_new_session() -> None:
@@ -231,12 +481,18 @@ def survives_new_session() -> None:
 
 
 def controller_ends_poses() -> None:
-    body = function_body(
-        strip_comments(read_source("DoroFollowerController.psc")), "Function ApplyCurrentMode()"
-    )
-    following = body.split("if IsActiveFollower()")[2].split("endif\n\n    EndHealerPoses()")
-    assert body.split("if IsWaiting()")[1].lstrip().startswith("EndHealerPoses()"), "대기에서 자세를 끝내지 않습니다"
-    assert len(following) == 2, "해산에서 자세를 끝내지 않습니다"
+    for pose, end in product((CHEER, TIRED), ("ApplyCurrentMode", "StopTicking")):
+        for state in (WAIT, None):
+            world = World()
+            world.run(60, until=lambda w: pose in w.factions)
+            world.factions = world.factions | {WAIT} if state else world.factions - {ACTIVE}
+            world.controller[end]()
+            assert not world.factions & {CHEER, TIRED}, f"{end}가 자세를 끝내지 않습니다 {pose, state}"
+
+    world = World()  # 구 상태를 이전하지 못하면 동행 중에도 틱을 멈춘다
+    world.run(60, until=lambda w: CHEER in w.factions)
+    world.controller["StopTicking"]()
+    assert CHEER not in world.factions and world.follow == FOLLOW_RADIUS, "틱을 멈추면서 세워 둔 도로롱을 풀어 주지 않습니다"
 
 
 def limbs_raised_before_healing() -> None:
@@ -254,15 +510,16 @@ def factions_line_up() -> None:
         for signature, formid, payload, _ in entries
         if signature == b"FACT"
     }
-    priority = {}
-    for submod, faction in (("Doro", None), ("DoroTired", "DoroTiredFaction"), ("DoroCheer", "DoroCheerFaction")):
+    layers = {"Doro": None, "DoroStartle": None, "DoroTired": "DoroTiredFaction", "DoroCheer": "DoroCheerFaction"}
+    priorities = []
+    for submod, faction in layers.items():
         path = MOD_DIR / package.OAR_MOD_DIR / submod / "config.json"
         config = json.loads(path.read_text(encoding="utf-8"))
         used = [names.get(int(c["Faction"]["formID"], 16)) for c in config["conditions"] if "Faction" in c]
         assert used == ([faction] if faction else []), f"{submod}의 OAR 팩션 {used}"
         assert config.get("interruptible"), f"{submod}가 재생 중에 자세를 바꾸지 못합니다"
-        priority[submod] = config["priority"]
-    assert priority["Doro"] < priority["DoroTired"] < priority["DoroCheer"], f"우선순위 {priority}"
+        priorities.append(config["priority"])
+    assert priorities == sorted(set(priorities)), f"우선순위 {dict(zip(layers, priorities))}"
 
     choices = {}
     for signature, formid, payload, _ in entries:
@@ -279,8 +536,9 @@ def factions_line_up() -> None:
 
 
 CHECKS = (
-    pose_comes_first, gets_tired_and_rests, eats_one_snack, tireless_never_rests,
-    stops_cleanly, waiting_does_not_skip_rest, survives_new_session, controller_ends_poses,
+    pose_comes_first, stands_in_place, follows_runner, teleport_leaves_healer_alone,
+    gets_tired_and_rests, eats_one_snack, tireless_never_rests,
+    stops_cleanly, waiting_does_not_skip_rest, waits_without_package_change, waits_through_late_package, frees_locked_saves, survives_new_session, controller_ends_poses,
     limbs_raised_before_healing, factions_line_up,
 )
 
