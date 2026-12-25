@@ -220,11 +220,14 @@ Function TeleportNearPlayer(Actor player)
 EndFunction
 
 Function ApproachPlayer(Actor player)
+    {걸어서 따라오게 한다. 따라가기 요청도 다시 건다. 몸을 움직이는 대기 동작이 나오는 동안 저장한 세이브를
+     불러오면 따라가기가 꺼져 있다. 이미 걸려 있으면 같은 값을 다시 넣을 뿐이라 걸음이 끊기지 않는다.}
     if player == None
         return
     endif
 
     Self.SetDontMove(false)
+    Self.KeepOffsetFromActor(player, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, GetFollowCatchUpRadius(), GetFollowRadius())
     Self.EvaluatePackage()
 EndFunction
 

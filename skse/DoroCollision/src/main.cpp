@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string_view>
 
@@ -19,7 +21,7 @@
 using namespace std::literals;
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 1, 3, 1, 0 },
+	.Version = REL::Version{ 1, 3, 2, 0 },
 	.Name = "DoroCollision"sv,
 	.Author = ""sv,
 	.SupportEmail = ""sv,
@@ -41,6 +43,11 @@ namespace
 	// and 1.7.104. Waiting on any other address never ends, so it is read from the game
 	// itself. Set once while the plugin loads; empty if the game code looks different.
 	std::optional<std::uint32_t> g_updateLockOffset;
+
+	bool IsDoro(const RE::Actor* a_actor)
+	{
+		return a_actor && g_doroBase && a_actor->GetActorBase() == g_doroBase;
+	}
 
 	bool SetCharacterCollisionDisabled(RE::Actor* a_actor, bool a_disabled)
 	{
@@ -143,7 +150,7 @@ namespace
 
 	bool IsDoroCollisionObject(RE::hkpRigidBody* a_collisionObject)
 	{
-		if (!a_collisionObject || !g_doroBase) {
+		if (!a_collisionObject) {
 			return false;
 		}
 
@@ -153,8 +160,7 @@ namespace
 			return false;
 		}
 
-		auto* collidedActor = static_cast<RE::Actor*>(collidedRef);
-		return collidedActor->GetActorBase() == g_doroBase;
+		return IsDoro(static_cast<RE::Actor*>(collidedRef));
 	}
 
 	struct PlayerMovementHook
@@ -211,6 +217,139 @@ namespace
 		}
 
 		static inline REL::Relocation<decltype(Thunk)> Original;
+	};
+
+	// What a movement planner asks an actor to do until its next turn. CommonLibSSE does not
+	// have it. MovementPlannerArbiter clears the weights and the speed before it asks.
+	struct PlannedMovement
+	{
+		float moveWeight;        // 00
+		RE::NiPoint3 direction;  // 04 - world angles, z is the heading to walk to
+		float speed;             // 10 - 0 once the actor is close enough
+		float turnWeight;        // 14
+		RE::NiPoint3 facing;     // 18 - world angles, z is the heading to turn to
+	};
+	static_assert(offsetof(PlannedMovement, facing) == 0x18);
+
+	// What KeepOffsetFromActor asks for, the way the planner keeps it.
+	struct FollowRequest
+	{
+		RE::ActorHandle target;  // 00
+		RE::NiPoint3 offset;     // 04
+		RE::NiPoint3 angle;      // 10
+		float catchUpRadius;     // 1C
+		float followRadius;      // 20
+	};
+	static_assert(sizeof(FollowRequest) == 0x24);
+
+	// Two faults of the game's KeepOffsetFromActor leave a follower behind. Both are
+	// corrected for Doro alone; other actors keep the game's behaviour.
+	//
+	// It plans a heading of "the way the actor already faces, plus the angle that the script
+	// gave", so the actor never turns to the one it follows. A skeever cannot walk sideways
+	// and barely backs up: it stands still while the player is beside it and crawls while the
+	// player is behind it. Doro faces the way it walks instead, and the game turns it with the
+	// usual speed and animations.
+	//
+	// It also drops a request that arrives while the actor plays an animation that moves it,
+	// such as a skeever's idle: the planner is detached until that animation ends, and comes
+	// back with the request before. For Doro that is usually the one that made it wait, so it
+	// keeps standing there. The request is kept here and handed to the planner the next time
+	// it plans. If the planner did get it, that writes the same values again.
+	struct KeepOffsetHook
+	{
+		// The movement planner part of MovementPlannerAgentKeepOffset.
+		struct Planner
+		{
+			std::byte pad00[0x20];
+			FollowRequest request;  // 20
+
+			RE::IMovementState* Owner() const
+			{
+				return *reinterpret_cast<RE::IMovementState* const*>(reinterpret_cast<const std::byte*>(this) - 0x8);
+			}
+		};
+		static_assert(offsetof(Planner, request) == 0x20);
+
+		static void KeepOffset(RE::Actor* a_actor, const RE::ActorHandle& a_target, const RE::NiPoint3& a_offset,
+			const RE::NiPoint3& a_angle, float a_catchUpRadius, float a_followRadius)
+		{
+			if (IsDoro(a_actor)) {
+				const std::scoped_lock lock(_undeliveredLock);
+				_undelivered = FollowRequest{ a_target, a_offset, a_angle, a_catchUpRadius, a_followRadius };
+			}
+			_originalKeepOffset(a_actor, a_target, a_offset, a_angle, a_catchUpRadius, a_followRadius);
+		}
+
+		static void Plan(Planner* a_planner, const void* a_step, PlannedMovement* a_plan)
+		{
+			const bool isDoro = IsDoro(skyrim_cast<RE::Actor*>(a_planner->Owner()));
+			if (isDoro) {
+				const std::scoped_lock lock(_undeliveredLock);
+				if (_undelivered) {
+					a_planner->request = *_undelivered;
+					_undelivered.reset();
+				}
+			}
+
+			_originalPlan(a_planner, a_step, a_plan);
+
+			if (isDoro && a_plan->speed > 0.0f) {
+				a_plan->facing.z = a_plan->direction.z;
+			}
+		}
+
+		// The handles of the previous game mean nothing in the next one.
+		static void ForgetRequest()
+		{
+			const std::scoped_lock lock(_undeliveredLock);
+			_undelivered.reset();
+		}
+
+		// Returns false without touching the game when its code is not the code that the
+		// offsets above were read from.
+		static bool Install()
+		{
+			constexpr std::size_t kPlanSize = 0x370;  // 376 on 1.5.97, longer on later versions
+			static constexpr std::array<std::uint8_t, 4> kReadOwner{ 0x48, 0x8B, 0x4E, 0xF8 };                         // mov rcx, [rsi-08]
+			static constexpr std::array<std::uint8_t, 4> kReadTarget{ 0x48, 0x8D, 0x4E, 0x20 };                        // lea rcx, [rsi+20]
+			static constexpr std::array<std::uint8_t, 6> kWriteHeading{ 0xF3, 0x41, 0x0F, 0x11, 0x76, 0x0C };          // movss [r14+0C], xmm6
+			static constexpr std::array<std::uint8_t, 8> kWriteTurnWeight{ 0x41, 0xC7, 0x46, 0x14, 0, 0, 0x80, 0x3F };  // mov [r14+14], 1.0f
+			constexpr std::array<GameCode::Code, 4> kPlanCode{ kReadOwner, kReadTarget, kWriteHeading, kWriteTurnWeight };
+
+			// The Papyrus function hands its arguments to the actor function at the same place
+			// in every version.
+			constexpr std::size_t kCallOffset = 0xAD;
+			constexpr std::array<std::uint8_t, 13> kPassArguments{
+				0x48, 0x8B, 0xD0,                    // mov rdx, rax
+				0x48, 0x8B, 0xCB,                    // mov rcx, rbx
+				0xF3, 0x0F, 0x11, 0x4C, 0x24, 0x20,  // movss [rsp+20], xmm1
+				0xE8                                 // call
+			};
+
+			const REL::Relocation<std::uintptr_t> plan{ RELOCATION_ID(41103, 42182) };
+			const REL::Relocation<std::uintptr_t> papyrus{ RELOCATION_ID(53897, 54709) };
+			REL::Relocation<std::uintptr_t> vtable{ RE::VTABLE_MovementPlannerAgentKeepOffset[1] };
+			constexpr std::size_t kPlanIndex = 0x2;
+			const auto planEntry = reinterpret_cast<const std::uintptr_t*>(vtable.address())[kPlanIndex];
+			const auto call = papyrus.address() + kCallOffset;
+			const GameCode::Code planCode{ reinterpret_cast<const std::uint8_t*>(plan.address()), kPlanSize };
+			const GameCode::Code callCode{ reinterpret_cast<const std::uint8_t*>(call + 1 - kPassArguments.size()), kPassArguments.size() };
+			if (planEntry != plan.address() || !GameCode::ContainsAll(planCode, kPlanCode) ||
+				!std::ranges::equal(callCode, kPassArguments)) {
+				return false;
+			}
+
+			_originalKeepOffset = SKSE::GetTrampoline().write_call<5>(call, KeepOffset);
+			_originalPlan = vtable.write_vfunc(kPlanIndex, Plan);
+			return true;
+		}
+
+	private:
+		static inline REL::Relocation<decltype(KeepOffset)> _originalKeepOffset;
+		static inline REL::Relocation<decltype(Plan)> _originalPlan;
+		static inline std::mutex _undeliveredLock;
+		static inline std::optional<FollowRequest> _undelivered;
 	};
 
 	// A global native bool function whose first argument is an actor. CommonLibSSE's own
@@ -310,7 +449,17 @@ namespace
 
 	void OnMessage(SKSE::MessagingInterface::Message* a_message)
 	{
-		if (!a_message || a_message->type != SKSE::MessagingInterface::kDataLoaded) {
+		if (!a_message) {
+			return;
+		}
+
+		using Message = SKSE::MessagingInterface;
+		if (a_message->type == Message::kPreLoadGame || a_message->type == Message::kNewGame) {
+			KeepOffsetHook::ForgetRequest();
+			return;
+		}
+
+		if (a_message->type != Message::kDataLoaded) {
 			return;
 		}
 
@@ -320,20 +469,27 @@ namespace
 			nullptr;
 		if (!g_doroBase) {
 			SKSE::log::critical(
-				"DoroCollision: Doro NPC {:08X} was not found in {}; movement hook was not installed.",
+				"DoroCollision: Doro NPC {:08X} was not found in {}; movement hooks were not installed.",
 				kDoroLocalFormID,
 				kDoroPluginName);
 			return;
 		}
 
-		if (!PlayerMovementHook::Install()) {
+		if (PlayerMovementHook::Install()) {
+			SKSE::log::info(
+				"DoroCollision: player/Doro movement hook installed for base {:08X}.",
+				g_doroBase->GetFormID());
+		} else {
 			SKSE::log::critical(
 				"DoroCollision: the player movement call was not found in this game version; movement hook was not installed.");
-			return;
 		}
-		SKSE::log::info(
-			"DoroCollision: player/Doro movement hook installed for base {:08X}.",
-			g_doroBase->GetFormID());
+
+		if (KeepOffsetHook::Install()) {
+			SKSE::log::info("DoroCollision: Doro turns to the actor it follows and gets the follow requests that the game drops.");
+		} else {
+			SKSE::log::critical(
+				"DoroCollision: the follow code is different in this game version; Doro does not turn while it follows and can miss a follow request.");
+		}
 	}
 }
 
