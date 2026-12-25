@@ -14,6 +14,10 @@ DoroHealer.psc를 파이썬으로 옮겨 가상 시간으로 돌린다(papyrus_s
 6. 1.3.0에서 대기시켜 몸이 묶인 채 저장된 도로롱은 불러와 제자리 패키지로 바뀔 때나 다음 명령 때 묶기가 풀린다
    동행하거나 기다리는 동안에는 겁내지 않아 적을 보고 달아나지 않고, 해산하면 원래 값으로 돌아간다
 7. 게임을 다시 켜 실제 시간이 0으로 돌아가도 치유가 멈추지 않는다
+8. 따라가기가 꺼진 채 불러온 세이브도 다음 거리 검사에서 다시 따라온다.
+   그 순간에 대기나 해산 명령이 끼어들면 명령대로 한다
+9. 물에 떠 있으면 물살에 흐르더라도 서지 않은 채 치유하고, 뭍에 오르면 다시 서서 치유한다.
+   물에 뜬 채 대기하면 물살에 떠내려가지 않고, 다시 동행하거나 해산하면 묶기가 풀린다
 그리고 상태 팩션이 ESP, 대화 조건, OAR 설정에서 같은 레코드를 가리키는지 대조한다.
 """
 
@@ -64,6 +68,7 @@ class World:
         self.factions, self.items, self.heals = {ACTIVE}, [], []
         self.distance, self.notices, self.on_join = 100.0, [], lambda faction, joined: None
         self.x, self.speed = 0.0, 0.0
+        self.swimming, self.current = False, 0.0  # 물에 떠 있는지, 가만히 있어도 옮기는 물살
         self.follow, self.locked, self.staying, self.looking = FOLLOW_RADIUS, False, False, True
         self.on_measure, self.confidence = lambda: None, FOOLHARDY
         self.package_ready, self.package_events = 0.0, []  # 이때까지는 골라 달라고 해도 패키지가 바뀌지 않는다
@@ -99,14 +104,20 @@ class World:
     def GetDistance(self, other): return self.distance
     def GetPositionX(self): return self.x
     def GetPositionY(self): return 0.0
+    def GetPositionZ(self): return 0.0
+    def abs(self, value): return abs(value)
     def sqrt(self, value): return sqrt(value)
     def IsCheering(self): return CHEER in self.factions
     def RefreshFollowMode(self): self.teleport["RefreshFollowMode"]()
     def EndPoses(self): self.script["EndPoses"]()
+    def RunTeleportCheck(self): self.teleport["RunTeleportCheck"]()
+    def RunHealCheck(self): self.script["RunHealCheck"]()
+    def GetCheckInterval(self): return 4.0
     def ApplyCurrentMode(self): self.controller["ApplyCurrentMode"]()
     def SetCharacterCollisionDisabled(self, actor, disabled): return True
     def LiftFootIkHeightLimit(self, actor): return True
     def Is3DLoaded(self): return True
+    def IsSwimming(self): return self.swimming
     def GetCombatState(self): return 0
 
     def SetActorValue(self, name, value):
@@ -174,10 +185,10 @@ class World:
         return self.health * 300
 
     def RestoreActorValue(self, name, amount):
-        assert CHEER in self.factions, "서 있지 않은데 치유했습니다"
+        assert self.swimming != (CHEER in self.factions), "뭍에서 서 있지 않거나 물에서 선 채 치유했습니다"
         assert ACTIVE in self.factions and WAIT not in self.factions, "명령 뒤에 치유했습니다"
-        assert self.held or not self.speed, "움직이는데 치유했습니다"
-        assert not self.looking, "치유 포즈에서 플레이어를 올려다봅니다"
+        assert self.swimming or self.held or not self.speed, "움직이는데 치유했습니다"
+        assert self.swimming or not self.looking, "치유 포즈에서 플레이어를 올려다봅니다"
         self.heals.append(round(self.real, 2))
 
     def stop(self, state: str | None) -> None:
@@ -185,17 +196,18 @@ class World:
         self.controller["WaitHere" if state else "DismissFollower"]()
 
     def obeys(self, state: str | None) -> bool:
-        """대기하면 제자리 패키지로 그 자리에 있고, 해산하면 기본 패키지대로 돌아다닌다. 어느 쪽도 묶지 않는다.
+        """대기하면 제자리 패키지로 그 자리에 있고, 해산하면 기본 패키지대로 돌아다닌다. 물에 뜬 채 기다릴 때만 묶는다.
         기다리는 동안에만 적을 보고도 달아나지 않는다."""
         calm = self.confidence == (FOOLHARDY if state else COWARDLY)
-        return self.follow is None and not self.locked and self.staying == bool(state) and self.looking and calm
+        anchored = bool(state) and self.swimming
+        return self.follow is None and self.locked == anchored and self.staying == bool(state) and self.looking and calm
 
     def pass_time(self, seconds: float) -> None:
         assert self.looking != self.IsCheering(), "서 있을 때만 쳐다보지 않아야 합니다"
         assert not (self.locked and self.wants_to_walk), "몸만 묶여서 제자리에서 뜁니다"
         assert WAIT not in self.factions or not self.wants_to_walk, "기다리지 않고 원래 자리로 달려갑니다"
         self.real += seconds
-        self.x += seconds * self.speed * (not self.held)
+        self.x += seconds * (self.speed * (not self.held) + self.current * (not self.locked))
         self.game += seconds * TIME_SCALE / 86400
         if self.package_ready and self.real >= self.package_ready:  # 엔진이 밀린 패키지를 스스로 다시 고른다
             self.package_ready = 0.0
@@ -301,6 +313,84 @@ def teleport_leaves_healer_alone() -> None:
         for _ in range(10):
             module["RunTeleportCheck"]()
         assert bool(calls) != cheering, f"치유 중 {cheering}, 거리 {distance}: 순간이동 모듈의 호출 {calls[:4]}"
+
+
+def follows_after_load() -> None:
+    for distance in (150, 300, 700):
+        world = World(1.0)
+        world.distance, world.follow = distance, None  # 몸을 움직이는 대기 동작 중에 저장했다가 불러온 상태
+        world.controller["OnUpdate"]()
+        assert world.wants_to_walk and not world.held, f"불러온 뒤 따라오지 않습니다. 거리 {distance}"
+
+    for change, stop, moment in product((HELD, KEEP), (WAIT, None), (False, True)):
+        world = World(1.0)
+        world.distance = 300
+        world.controller["HealDueTime"] = world.real + 2  # 치유 검사가 함께 돌면 그쪽이 명령대로 되돌려 준다
+
+        def command(event, done, world=world, change=change, stop=stop, moment=moment) -> None:
+            """거리 검사가 따라가기를 다시 거는 순간에 명령이 끼어든다."""
+            if (event, done) == (change, moment):
+                world.on_join = lambda event, done: None
+                world.stop(stop)
+
+        world.on_join = command
+        world.controller["OnUpdate"]()
+        assert not world.script["IsActiveFollower"](), "명령이 끼어들지 않았습니다"
+        assert world.obeys(stop), f"따라가기를 다시 거는 순간의 명령 {change, stop, moment}"
+
+
+def heals_afloat() -> None:
+    for current in (0, 70, 200):
+        world = World()
+        world.swimming, world.current, began = True, current, world.real
+        world.run(14)
+        gaps = [b - a for a, b in zip(world.heals, world.heals[1:])]
+        assert world.heals and world.heals[0] - began <= 2.1, f"물살 {current}: 떠 있는 도로롱의 첫 치유 {world.heals}"
+        assert gaps and all(2.9 <= gap <= 3.2 for gap in gaps), f"물살 {current}: 떠 있는 동안의 치유 간격 {gaps}"
+        assert CHEER not in world.factions and world.follow == FOLLOW_RADIUS, "물에서 섰습니다"
+
+        world.swimming, world.current, count = False, 0, len(world.heals)
+        world.run(5, until=lambda w: len(w.heals) > count)
+        assert CHEER in world.factions and len(world.heals) > count, "뭍에 올랐는데 서서 치유하지 않습니다"
+        world.swimming, world.current = True, current  # 서 있던 자리가 물에 잠겼다
+        world.run(4)
+        assert CHEER not in world.factions and world.follow == FOLLOW_RADIUS, "물에 떴는데 선 채로 묶어 두었습니다"
+
+    world = World()
+    world.swimming, world.current = True, 70
+    world.run(60, until=lambda w: TIRED in w.factions)
+    assert len(world.heals) == 6, f"물에서 지치기까지 치유 {len(world.heals)}번"
+
+    world = World()
+    world.swimming, world.current = True, 70
+    world.run(60, until=lambda w: len(w.heals) == 5)
+    world.controller["WaitHere"]()  # 물에서 치유하다 기다린 시간도 쉰 것으로 친다
+    world.pass_time(200)
+    world.controller["StartFollowing"]()
+    count = len(world.heals)
+    world.run(60, until=lambda w: TIRED in w.factions)
+    assert len(world.heals) - count == 6, f"푹 쉰 뒤 지치기까지 치유 {len(world.heals) - count}번"
+
+
+def waits_afloat() -> None:
+    for delay, stop in product((0, 2), (WAIT, None)):
+        world = World(health=1.0)
+        world.staying, world.package_ready = delay == 0, world.real + delay  # 갓 영입해 패키지가 늦게 바뀌는 때도 본다
+        world.swimming, world.current = True, 70
+        world.stop(stop)
+        place = world.x
+        for _ in range(100):
+            world.pass_time(0.1)
+        assert world.obeys(stop), f"물에서 내린 명령대로 하지 않습니다 {delay, stop}"
+        assert (world.x == place) == bool(stop), f"물살에 떠내려갑니다 {delay, stop}"
+        world.controller["StartFollowing"]()
+        assert world.follow == FOLLOW_RADIUS and not world.locked, f"물에서 기다린 뒤 다시 따라오지 않습니다 {delay, stop}"
+
+    world = World(health=1.0)
+    world.swimming, world.current = True, 70
+    world.stop(WAIT)
+    world.stop(None)
+    assert not world.locked, "물에서 기다리다 해산했는데 묶여 있습니다"
 
 
 def gets_tired_and_rests() -> None:
@@ -536,9 +626,9 @@ def factions_line_up() -> None:
 
 
 CHECKS = (
-    pose_comes_first, stands_in_place, follows_runner, teleport_leaves_healer_alone,
+    pose_comes_first, stands_in_place, follows_runner, teleport_leaves_healer_alone, heals_afloat, waits_afloat,
     gets_tired_and_rests, eats_one_snack, tireless_never_rests,
-    stops_cleanly, waiting_does_not_skip_rest, waits_without_package_change, waits_through_late_package, frees_locked_saves, survives_new_session, controller_ends_poses,
+    follows_after_load, stops_cleanly, waiting_does_not_skip_rest, waits_without_package_change, waits_through_late_package, frees_locked_saves, survives_new_session, controller_ends_poses,
     limbs_raised_before_healing, factions_line_up,
 )
 

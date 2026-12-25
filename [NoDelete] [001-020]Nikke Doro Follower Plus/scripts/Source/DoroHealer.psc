@@ -99,6 +99,9 @@ float LastMoveCheckTime = 0.0
 ; 치유해야 하는데 달려서 따라가는 중이라 느려지기를 기다린다.
 bool WaitsToStand = false
 
+; 물에 떠서 치유하는 중이다. 서지 않으므로 팩션으로는 알 수 없다.
+bool HealsAfloat = false
+
 ; 서기 시작했을 때 플레이어까지의 거리
 float StandDistance = 0.0
 
@@ -209,6 +212,7 @@ Function EndPoses()
     {대기나 해산처럼 치유 검사가 멈추는 상태로 갈 때 자세를 되돌린다. 피로와 남은 휴식은 그대로 두고 시간으로 푼다.}
     StandDown()
     SetMembership(DoroTiredFaction, false)
+    HealsAfloat = false
 EndFunction
 
 float Function GetCheckInterval()
@@ -216,7 +220,7 @@ float Function GetCheckInterval()
      0이나 음수로 잘못 설정되어도 공용 타이머가 폭주하지 않도록 클램프한다.}
     if WaitsToStand
         return GetMoveCheckInterval()
-    elseif IsCheering()
+    elseif IsCheering() || HealsAfloat
         return ClampFloat(HealReadyTime - Utility.GetCurrentRealTime(), 0.1, GetMoveCheckInterval())
     elseif IsTired()
         return 3.0
@@ -302,7 +306,7 @@ EndFunction
 Function RecoverFatigue(float now)
     {실제 시간과 게임 시간 중 더 많이 쉰 쪽으로 피로를 푼다. 치유하는 동안에는 쉬지 못한다.}
     float gameNow = Utility.GetCurrentGameTime()
-    if !IsCheering()
+    if !IsCheering() && !HealsAfloat
         float rested = (now - LastRestRealTime) / ClampFloat(RestSecondsPerHeal, 1.0, 3600.0)
         float restedInGame = (gameNow - LastRestGameTime) * 24.0 / ClampFloat(RestHoursPerHeal, 0.01, 24.0)
         if restedInGame > rested
@@ -411,6 +415,16 @@ Function UpdateHealing(float now)
         return
     endif
 
+    if Self.IsSwimming()
+        ; 물에서는 설 수 없다. 물살이 가만히 있는 몸도 초당 70쯤 옮기므로 느려지기를 기다리면 치유하지 못한다.
+        StandDown()
+        HealsAfloat = true
+        if now >= HealReadyTime
+            HealPlayer(player, now)
+        endif
+        return
+    endif
+
     if !IsCheering()
         if speed > ClampFloat(WalkSpeed, 20.0, 150.0)
             WaitsToStand = true
@@ -446,6 +460,7 @@ Function RunHealCheck()
     RepairSessionTimers(now)
     RecoverFatigue(now)
     WaitsToStand = false
+    HealsAfloat = false
 
     if IsActiveFollower()
         UpdateHealing(now)

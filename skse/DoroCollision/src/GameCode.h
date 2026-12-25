@@ -1,16 +1,25 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <span>
 
-// Reads member offsets out of the running game's machine code, so that they do not
-// depend on a table of game versions. Free of CommonLibSSE so it can be tested alone.
+// Reads the running game's machine code, so that member offsets do not depend on a table
+// of game versions. Free of CommonLibSSE so it can be tested alone.
 namespace GameCode
 {
 	using Code = std::span<const std::uint8_t>;
+
+	// Whether every given instruction is somewhere in the code.
+	inline bool ContainsAll(Code a_code, std::span<const Code> a_instructions)
+	{
+		return std::ranges::all_of(a_instructions, [&](Code a_instruction) {
+			return !std::ranges::search(a_code, a_instruction).empty();
+		});
+	}
 
 	// The displacement of the only `lea r64, [rcx + disp32]` in the code. Empty when
 	// there is none, or more than one and the right one is unknown.

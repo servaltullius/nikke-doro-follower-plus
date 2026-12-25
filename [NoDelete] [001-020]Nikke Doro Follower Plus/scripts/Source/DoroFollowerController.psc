@@ -464,9 +464,8 @@ Function StayHere()
      달려가려는 기본 패키지보다 먼저 골라지므로, 보통은 따라가기만 풀면 그 자리에 선다.
      갓 영입했거나 옛 세이브를 불러온 직후에는 아직 기본 패키지일 수 있다. 특히 해산한 채 싸움을 구경하던
      중(엔진의 Spectator 행동)에 영입하면 게임이 EvaluatePackage 요청을 받지 않는다. 그동안은 따라붙는
-     반경을 아주 넓게 걸어 그 자리에 멈춰 두고, 패키지가 정말 바뀐 뒤에 푼다.
-     SetDontMove로 묶지는 않는다. 몸만 묶여서 걷거나 도는 동작이 제자리에서 끝나지 않는다.}
-    Self.SetDontMove(false)
+     반경을 아주 넓게 걸어 그 자리에 멈춰 두고, 패키지가 정말 바뀐 뒤에 푼다.}
+    AnchorInWater()
     Actor player = Game.GetPlayer()
     if player != None
         float radius = GetStayHoldRadius()
@@ -474,6 +473,12 @@ Function StayHere()
     endif
     Self.EvaluatePackage()
     ReleaseWhenStaying()
+EndFunction
+
+Function AnchorInWater()
+    {물에 뜬 채 기다리면 물살에 떠내려가므로 그때만 SetDontMove로 묶는다.
+     뭍에서는 묶지 않는다. 몸만 묶여서 걷거나 도는 동작이 제자리에서 끝나지 않는다.}
+    Self.SetDontMove(Self.IsSwimming())
 EndFunction
 
 float Function GetStayHoldRadius()
@@ -723,6 +728,10 @@ Event OnUpdate()
                 DoroAutoTeleport teleportModule = GetTeleportModule()
                 if teleportModule != None
                     teleportModule.RunTeleportCheck()
+                    ; 검사 도중에 대기나 해산 명령이 끼어들면 이 검사가 따라가기를 뒤늦게 다시 걸었을 수 있다.
+                    if !IsFollowing()
+                        ApplyCurrentMode()
+                    endif
                     TeleportDueTime = now + teleportModule.GetCheckInterval()
                 else
                     TeleportDueTime = now + GetFallbackInterval()
@@ -768,7 +777,7 @@ Event OnPackageStart(Package akNewPackage)
      대신 제자리 패키지로 바뀌면서 이 이벤트가 온다. 묶기를 풀지 않으면 제자리에서 계속 뛴다.
      그때 저장된 Confidence는 0이라 passive 설정도 다시 건다.}
     if IsWaiting() && ResolveLegacyState(false)
-        Self.SetDontMove(false)
+        AnchorInWater()
         ApplyPassiveMode()
         ReleaseWhenStaying()
     endif

@@ -60,6 +60,21 @@ namespace
 		return code;
 	}
 
+	Bytes MakeBytes(std::uint32_t a_count)
+	{
+		Bytes bytes(a_count);
+		for (auto& byte : bytes) {
+			byte = static_cast<std::uint8_t>(Pick(256));
+		}
+		return bytes;
+	}
+
+	bool ContainsAll(const Bytes& a_code, const std::vector<Bytes>& a_instructions)
+	{
+		const std::vector<GameCode::Code> views(a_instructions.begin(), a_instructions.end());
+		return GameCode::ContainsAll(a_code, views);
+	}
+
 	std::optional<std::uint32_t> Read(const std::vector<Bytes>& a_functions)
 	{
 		const std::vector<GameCode::Code> views(a_functions.begin(), a_functions.end());
@@ -71,6 +86,7 @@ int main()
 {
 	Require(!Read({}), "no function gives no offset", 0);
 	Require(!Read({ Bytes{} }), "empty code gives no offset", 0);
+	Require(!ContainsAll({}, { Bytes{ 0x90 } }), "empty code contains no instruction", 0);
 
 	for (int round = 1; round <= 20000; ++round) {
 		// Multiples of 8, like every lock offset. None of their bytes is 8D.
@@ -117,6 +133,26 @@ int main()
 		changed[victim].clear();
 		AppendLea(changed[victim], modRM, offset);
 		Require(!Read(changed), "a lea from another address gives no offset", round);
+
+		// Long enough that random filler does not form an instruction by chance.
+		std::vector<Bytes> instructions;
+		Bytes code;
+		for (std::uint32_t count = 1 + Pick(4); count > 0; --count) {
+			instructions.push_back(MakeBytes(8 + Pick(4)));
+			const auto filler = MakeBytes(Pick(0x20));
+			code.insert(code.end(), filler.begin(), filler.end());
+			code.insert(code.end(), instructions.back().begin(), instructions.back().end());
+		}
+		std::swap(instructions.front(), instructions[Pick(static_cast<std::uint32_t>(instructions.size()))]);
+		Require(ContainsAll(code, instructions), "instructions are found in any order", round);
+
+		auto cut = code;
+		cut.pop_back();
+		Require(!ContainsAll(cut, instructions), "a truncated instruction is not found", round);
+
+		auto& missing = instructions[Pick(static_cast<std::uint32_t>(instructions.size()))];
+		missing[Pick(static_cast<std::uint32_t>(missing.size()))] ^= static_cast<std::uint8_t>(1 + Pick(255));
+		Require(!ContainsAll(code, instructions), "one instruction that differs is not found", round);
 	}
 
 	std::puts("PASS");
