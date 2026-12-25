@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -21,7 +23,7 @@
 using namespace std::literals;
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 1, 3, 2, 0 },
+	.Version = REL::Version{ 1, 3, 3, 0 },
 	.Name = "DoroCollision"sv,
 	.Author = ""sv,
 	.SupportEmail = ""sv,
@@ -219,6 +221,15 @@ namespace
 		static inline REL::Relocation<decltype(Thunk)> Original;
 	};
 
+	// Whether an entry of a virtual function table is the one that this plugin was written
+	// for. Another mod may have put its own function there first, as Open Animation Replacer does.
+	bool IsReplaceable(const REL::Relocation<std::uintptr_t>& a_vtable, std::size_t a_index, REL::RelocationID a_expected)
+	{
+		const auto entry = reinterpret_cast<const std::uintptr_t*>(a_vtable.address())[a_index];
+		const auto game = REL::Module::get().segment(REL::Segment::textx);
+		return GameCode::IsReplaceable(entry, a_expected.address(), game.address(), game.size());
+	}
+
 	// What a movement planner asks an actor to do until its next turn. CommonLibSSE does not
 	// have it. MovementPlannerArbiter clears the weights and the speed before it asks.
 	struct PlannedMovement
@@ -241,6 +252,172 @@ namespace
 		float followRadius;      // 20
 	};
 	static_assert(sizeof(FollowRequest) == 0x24);
+
+	// Doro runs at half the speed of a skeever because it is half the size: 243 units per
+	// second, where the player runs at 288 and sprints at up to 550. Whoever kept running left it
+	// behind until the script placed it beside them again.
+	//
+	// The game hands an actor the speeds of its movement type scaled by its size and its
+	// SpeedMult. Doro's are scaled once more, by how far away the actor it follows is. Beside
+	// the player nothing changes, and it settles at the distance where it is as fast as the
+	// player. SpeedMult itself stays as it is, so nothing of this gets into a save.
+	struct CatchUpHook
+	{
+		// The start of BSAnimationUpdateData, which CommonLibSSE only declares.
+		struct AnimationUpdate
+		{
+			float deltaTime;  // 00
+		};
+
+		static constexpr float kUsualSpeedDistance = 180.0f;  // farther than the follow radius, where it already runs
+		static constexpr float kFullSpeedDistance = 480.0f;
+		static constexpr float kFullSpeedScale = 2.6f;  // 630 units per second
+
+		// In steps, so that the speeds are not stored again for every unit it moves.
+		static constexpr float ScaleAt(float a_distance)
+		{
+			constexpr float kStepsPerScale = 20.0f;
+			const float away = (a_distance - kUsualSpeedDistance) / (kFullSpeedDistance - kUsualSpeedDistance);
+			const float scale = std::lerp(1.0f, kFullSpeedScale, std::clamp(away, 0.0f, 1.0f));
+			return static_cast<float>(static_cast<int>(scale * kStepsPerScale + 0.5f)) / kStepsPerScale;
+		}
+
+		// Called whenever the planner makes Doro follow. The scale is only good for a moment:
+		// once the planner stops, because Doro waits or was dismissed, it walks as usual.
+		static void Follow(float a_distance)
+		{
+			_wanted.store(ScaleAt(a_distance), std::memory_order_relaxed);
+			_until.store((Clock::now() + kValidFor).time_since_epoch().count(), std::memory_order_relaxed);
+		}
+
+		static bool GetSpeeds(RE::Actor* a_actor, const RE::BSFixedString& a_name, RE::Movement::TypeData& a_type)
+		{
+			const bool found = _originalGetSpeeds(a_actor, a_name, a_type);
+			if (found && IsDoro(a_actor)) {
+				const float scale = _applied.load(std::memory_order_relaxed);
+				for (std::uint32_t direction = 0; direction < RE::Movement::SPEED_DIRECTIONS::kRotations; ++direction) {
+					for (float& speed : a_type.defaultData.speeds[direction]) {
+						speed *= scale;
+					}
+				}
+			}
+			return found;
+		}
+
+		// The run has one animation, made for the usual speed. Its time passes as much faster
+		// as the body moves, or the feet would slide. The game asks every actor to adjust the
+		// step that its animations are about to take, so this also runs once per frame.
+		static void ModifyAnimationUpdate(RE::Character* a_actor, AnimationUpdate& a_update)
+		{
+			_originalModifyAnimationUpdate(a_actor, a_update);
+			if (IsDoro(a_actor)) {
+				const float applied = _applied.load(std::memory_order_relaxed);
+				a_update.deltaTime *= applied;
+				if (WantedScale() != applied && !_applying.exchange(true)) {
+					SKSE::GetTaskInterface()->AddTask([handle = a_actor->GetHandle()] { Apply(handle); });
+				}
+			}
+		}
+
+		// Returns false without touching the game when what it replaces is not there.
+		static bool Install()
+		{
+			const REL::Relocation<std::uintptr_t> getSpeeds{ RELOCATION_ID(36918, 37943) };
+			const REL::Relocation<std::uintptr_t> getMovementType{ RELOCATION_ID(36919, 37944) };
+			const REL::Relocation<std::uintptr_t> storeSpeeds{ RELOCATION_ID(36916, 37941) };
+			const auto speedsCall = getMovementType.address() + REL::VariantOffset{ 0xA1, 0x146, 0x0 }.offset();
+			const auto typeCall = storeSpeeds.address() + REL::VariantOffset{ 0xA2, 0x93, 0x0 }.offset();
+			REL::Relocation<std::uintptr_t> vtable{ RE::VTABLE_Character[0] };
+			constexpr std::size_t kModifyAnimationUpdateIndex = 0x79;
+			if (ReadCallTarget(speedsCall) != getSpeeds.address() || ReadCallTarget(typeCall) != getMovementType.address() ||
+				!IsReplaceable(vtable, kModifyAnimationUpdateIndex, RELOCATION_ID(37026, 38054))) {
+				return false;
+			}
+
+			_storeSpeeds = storeSpeeds.address();
+			_originalModifyAnimationUpdate = vtable.write_vfunc(kModifyAnimationUpdateIndex, ModifyAnimationUpdate);
+			_originalGetSpeeds = SKSE::GetTrampoline().write_call<5>(speedsCall, GetSpeeds);
+			return true;
+		}
+
+	private:
+		using Clock = std::chrono::steady_clock;
+		static constexpr auto kValidFor = std::chrono::milliseconds(250);
+
+		static std::optional<std::uintptr_t> ReadCallTarget(std::uintptr_t a_call)
+		{
+			constexpr std::size_t kCallSize = 5;
+			return GameCode::ReadCallTarget(a_call, { reinterpret_cast<const std::uint8_t*>(a_call), kCallSize });
+		}
+
+		static float WantedScale()
+		{
+			const bool valid = Clock::now().time_since_epoch().count() < _until.load(std::memory_order_relaxed);
+			return valid ? _wanted.load(std::memory_order_relaxed) : 1.0f;
+		}
+
+		// An actor keeps the speeds it was given until its movement type or its SpeedMult
+		// changes. This makes the game give them again, the way it does after a SpeedMult
+		// change. Runs on the main thread.
+		static void Apply(const RE::ActorHandle& a_handle)
+		{
+			_applying.store(false);
+			if (const auto actor = a_handle.get()) {
+				_applied.store(WantedScale(), std::memory_order_relaxed);
+				_storeSpeeds(actor.get());
+			}
+		}
+
+		static inline REL::Relocation<decltype(GetSpeeds)> _originalGetSpeeds;
+		static inline REL::Relocation<decltype(ModifyAnimationUpdate)> _originalModifyAnimationUpdate;
+		static inline REL::Relocation<void(RE::Actor*)> _storeSpeeds;
+		static inline std::atomic<float> _wanted = 1.0f;
+		static inline std::atomic<Clock::rep> _until = 0;
+		static inline std::atomic<float> _applied = 1.0f;  // to the speeds that Doro has now
+		static inline std::atomic_bool _applying = false;
+	};
+	static_assert(CatchUpHook::ScaleAt(120.0f) == 1.0f);                                             // FollowCatchUpRadius in DoroFollowerController
+	static_assert(243.0f * CatchUpHook::ScaleAt(CatchUpHook::kFullSpeedDistance) > 550.0f);  // the fastest player sprint measured
+
+	// The game tells an actor's animation graph which way the actor walks only when that
+	// changes. A graph that is coming to a stop refuses, and the game does not tell it again.
+	// When Doro steps back, stops and starts within a moment, the graph still walks backward,
+	// and Doro runs after the player with that animation. So the graph hears the direction
+	// at every start. It refuses the event when it already walks that way.
+	struct MoveStartHook
+	{
+		static bool NotifyAnimationGraph(RE::IAnimationGraphManagerHolder* a_holder, const RE::BSFixedString& a_event)
+		{
+			static const RE::BSFixedString moveStart{ "moveStart" };
+			static const RE::BSFixedString moveForward{ "moveForward" };
+			static const RE::BSFixedString moveBackward{ "moveBackward" };
+			static const RE::BSFixedString walksBackward{ "iSyncForwardState" };  // 0 forward, 1 backward
+
+			const bool accepted = _original(a_holder, a_event);
+			if (accepted && a_event == moveStart && IsDoro(static_cast<RE::Actor*>(a_holder))) {
+				if (std::int32_t backward = 0; a_holder->GetGraphVariableInt(walksBackward, backward)) {
+					_original(a_holder, backward ? moveBackward : moveForward);
+				}
+			}
+			return accepted;
+		}
+
+		// Returns false without touching the game when what it replaces is not there.
+		static bool Install()
+		{
+			REL::Relocation<std::uintptr_t> vtable{ RE::VTABLE_Character[3] };  // IAnimationGraphManagerHolder
+			constexpr std::size_t kNotifyAnimationGraphIndex = 0x1;
+			if (!IsReplaceable(vtable, kNotifyAnimationGraphIndex, RELOCATION_ID(37020, 38048))) {
+				return false;
+			}
+
+			_original = vtable.write_vfunc(kNotifyAnimationGraphIndex, NotifyAnimationGraph);
+			return true;
+		}
+
+	private:
+		static inline REL::Relocation<decltype(NotifyAnimationGraph)> _original;
+	};
 
 	// Two faults of the game's KeepOffsetFromActor leave a follower behind. Both are
 	// corrected for Doro alone; other actors keep the game's behaviour.
@@ -283,7 +460,8 @@ namespace
 
 		static void Plan(Planner* a_planner, const void* a_step, PlannedMovement* a_plan)
 		{
-			const bool isDoro = IsDoro(skyrim_cast<RE::Actor*>(a_planner->Owner()));
+			const auto* actor = skyrim_cast<RE::Actor*>(a_planner->Owner());
+			const bool isDoro = IsDoro(actor);
 			if (isDoro) {
 				const std::scoped_lock lock(_undeliveredLock);
 				if (_undelivered) {
@@ -296,6 +474,9 @@ namespace
 
 			if (isDoro && a_plan->speed > 0.0f) {
 				a_plan->facing.z = a_plan->direction.z;
+				if (const auto target = a_planner->request.target.get()) {
+					CatchUpHook::Follow(actor->GetPosition().GetDistance(target->GetPosition()));
+				}
 			}
 		}
 
@@ -484,11 +665,27 @@ namespace
 				"DoroCollision: the player movement call was not found in this game version; movement hook was not installed.");
 		}
 
-		if (KeepOffsetHook::Install()) {
+		const bool follows = KeepOffsetHook::Install();
+		if (follows) {
 			SKSE::log::info("DoroCollision: Doro turns to the actor it follows and gets the follow requests that the game drops.");
 		} else {
 			SKSE::log::critical(
 				"DoroCollision: the follow code is different in this game version; Doro does not turn while it follows and can miss a follow request.");
+		}
+
+		if (MoveStartHook::Install()) {
+			SKSE::log::info("DoroCollision: Doro's animation is told the walking direction at every start.");
+		} else {
+			SKSE::log::critical(
+				"DoroCollision: the animation event code is different in this game version; Doro can run with its walk backward.");
+		}
+
+		// The follow hook is what tells the speed hook how far away Doro is.
+		if (follows && CatchUpHook::Install()) {
+			SKSE::log::info("DoroCollision: Doro runs faster while the actor it follows is far away.");
+		} else {
+			SKSE::log::critical(
+				"DoroCollision: the follow code or the movement speed code is different in this game version; Doro stays slower than the player.");
 		}
 	}
 }
