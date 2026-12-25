@@ -134,6 +134,39 @@ int main()
 		AppendLea(changed[victim], modRM, offset);
 		Require(!Read(changed), "a lea from another address gives no offset", round);
 
+		// A call from anywhere to anywhere within reach, forwards and backwards.
+		const std::uintptr_t caller = 0x140000000 + Pick(0x4000000);
+		const std::uintptr_t callee = 0x140000000 + Pick(0x4000000);
+		const auto distance = static_cast<std::uint32_t>(callee - caller - 5);
+		Bytes call{ 0xE8 };
+		for (int shift = 0; shift < 32; shift += 8) {
+			call.push_back(static_cast<std::uint8_t>(distance >> shift));
+		}
+		Require(GameCode::ReadCallTarget(caller, call) == callee, "a call gives the function it calls", round);
+		auto notCall = call;
+		notCall[0] ^= static_cast<std::uint8_t>(1 + Pick(255));
+		Require(!GameCode::ReadCallTarget(caller, notCall), "another instruction gives no function", round);
+		call.pop_back();
+		call.shrink_to_fit();
+		Require(!GameCode::ReadCallTarget(caller, call), "a truncated call gives no function", round);
+
+		// A table entry: the expected function, another function of the game, or a function of
+		// another module on either side of the game's code.
+		const std::uintptr_t gameCode = 0x7FF600000000 + Pick(0x1000) * 0x10000ull;
+		const std::uint32_t gameCodeSize = 0x100 + Pick(0x2000000);
+		const std::uintptr_t expected = gameCode + Pick(gameCodeSize);
+		const auto replaceable = [&](std::uintptr_t a_entry) {
+			return GameCode::IsReplaceable(a_entry, expected, gameCode, gameCodeSize);
+		};
+		Require(replaceable(expected), "the expected function can be replaced", round);
+		const std::uintptr_t neighbour = gameCode + Pick(gameCodeSize);
+		Require(replaceable(neighbour) == (neighbour == expected), "another function of the game cannot be replaced", round);
+		Require(replaceable(gameCode) == (gameCode == expected), "the first byte of the game's code belongs to the game", round);
+		const std::uintptr_t last = gameCode + gameCodeSize - 1;
+		Require(replaceable(last) == (last == expected), "the last byte of the game's code belongs to the game", round);
+		Require(replaceable(last + 1) && replaceable(last + 1 + Pick(0x10000000)), "a function after the game's code can be replaced", round);
+		Require(replaceable(gameCode - 1) && replaceable(gameCode - 1 - Pick(0x10000000)), "a function before the game's code can be replaced", round);
+
 		// Long enough that random filler does not form an instruction by chance.
 		std::vector<Bytes> instructions;
 		Bytes code;

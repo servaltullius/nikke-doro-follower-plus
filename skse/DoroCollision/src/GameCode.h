@@ -21,6 +21,29 @@ namespace GameCode
 		});
 	}
 
+	// Where the `call rel32` that starts the code goes. Empty when the code starts with
+	// anything else.
+	inline std::optional<std::uintptr_t> ReadCallTarget(std::uintptr_t a_address, Code a_code)
+	{
+		constexpr std::size_t kLength = 5;  // opcode, rel32
+		if (a_code.size() < kLength || a_code[0] != 0xE8) {
+			return std::nullopt;
+		}
+
+		std::int32_t distance;
+		std::memcpy(&distance, &a_code[1], sizeof(distance));
+		return a_address + kLength + static_cast<std::uintptr_t>(static_cast<std::intptr_t>(distance));
+	}
+
+	// Whether a virtual function table entry can be replaced: it is the expected function of
+	// the game, or it is outside the game's code, where another mod has put its own. Any other
+	// function of the game means that the table is laid out differently.
+	inline bool IsReplaceable(std::uintptr_t a_entry, std::uintptr_t a_expected, std::uintptr_t a_gameCode, std::size_t a_gameCodeSize)
+	{
+		const bool inGame = a_entry - a_gameCode < a_gameCodeSize;  // wraps around to a large distance before the code
+		return a_entry == a_expected || !inGame;
+	}
+
 	// The displacement of the only `lea r64, [rcx + disp32]` in the code. Empty when
 	// there is none, or more than one and the right one is unknown.
 	inline std::optional<std::uint32_t> ReadFirstArgumentLea(Code a_code)
