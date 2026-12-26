@@ -43,7 +43,7 @@ float Property ApproachProgressDistance = 24.0 Auto
 {기준점에서 누적하여 이만큼 가까워지면 추종 진전으로 인정하는 거리}
 
 int Property StuckCheckLimit = 3 Auto
-{막힘으로 판정하기 전 연속 무진전 검사 횟수}
+{막힘으로 보고 순간이동하기 전 연속 무진전 검사 횟수}
 
 Faction Property DoroActiveFaction Auto
 {도로롱 전용 동행 상태 팩션}
@@ -53,6 +53,25 @@ Faction Property DoroWaitFaction Auto
 
 float LastApproachDistance = -1.0
 int StuckCheckCount = 0
+
+; 지난 검사 때 따라오던 자리. 그동안 얼마나 움직였는지 구한다.
+bool HasLastPosition = false
+float LastX = 0.0
+float LastY = 0.0
+float LastPositionTime = 0.0
+
+; 지난 검사에서 멈춰 있었다. 대기 동작을 막 끝내고 출발하던 참일 수 있어 잠시 뒤에 한 번 더 보고 정한다.
+bool LooksStuck = false
+
+; 곧장 오다 막혀서 길을 찾아오는 동안 센 값. 0이면 평소처럼 곧장 따라온다. 한 번 멈춰 있을 때마다 4씩 는다.
+int DetourCount = 0
+
+; 길을 찾기 시작할 때 플레이어가 서 있던 자리와, 그 자리로 이미 순간이동했는지, 바로 아래에서 올라갈 길을 이미 찾아봤는지
+float GoalX = 0.0
+float GoalY = 0.0
+float GoalZ = 0.0
+bool RescuedToGoal = false
+bool StayedBelowGoal = false
 
 float Function ClampFloat(float value, float low, float high)
     if value < low
@@ -88,8 +107,15 @@ EndFunction
 float Function GetCheckInterval()
     {DoroFollowerController가 다음 거리 검사 시점을 잡을 때 사용한다.
      0이나 음수로 잘못 설정되어도 공용 타이머가 폭주하지 않도록 클램프한다.}
-    if IsCombatActive()
+    if LooksStuck || (RescuedToGoal && !HasLastPosition)
+        ; 멈춘 것으로 보이거나 방금 순간이동했다. 정말 막혔는지, 곁에 섰는지 곧 다시 본다.
+        return ClampFloat(CheckInterval * 0.3, 0.5, 30.0)
+    elseif IsCombatActive()
         return ClampFloat(CombatCheckInterval, 0.5, 30.0)
+    elseif HasLastPosition && DetourCount == 0 && StuckCheckCount == 0
+        ; 곧장 따라오는 중이다. 막혔으면 오래 벽에 대고 뛰지 않도록 빨리 알아챈다.
+        ; 순간이동할지 세는 동안에는 줄이지 않는다. 잠깐 멈춰도 순간이동하게 된다.
+        return ClampFloat(CheckInterval * 0.5, 0.5, 30.0)
     endif
 
     return ClampFloat(CheckInterval, 0.5, 30.0)
@@ -204,8 +230,14 @@ Function PlaceAtPlayerLevel(Actor player)
 
     float offsetY = GetTeleportOffsetY()
     float offsetZ = GetTeleportOffsetZ()
+    bool isLoaded = Self.Is3DLoaded()
 
-    if Self.Is3DLoaded()
+    if !IsActiveFollower()
+        ; 순간이동하기로 정한 뒤에 대기나 해산 명령이 끼어들었다. 명령을 받은 자리에 둔다.
+        return
+    endif
+
+    if isLoaded
         Self.MoveTo(player, 0.0, offsetY, offsetZ, false)
     else
         Self.MoveToIfUnloaded(player, 0.0, offsetY, offsetZ)
@@ -231,9 +263,128 @@ Function ApproachPlayer(Actor player)
     Self.EvaluatePackage()
 EndFunction
 
-Function ResetApproachTracking()
+Function ForgetApproachProgress()
     LastApproachDistance = -1.0
     StuckCheckCount = 0
+EndFunction
+
+Function ResetApproachTracking()
+    {막힘을 처음부터 다시 센다. 길을 찾아오던 중이면 그만둔다. 따라가기는 호출자가 다시 건다.}
+    ForgetApproachProgress()
+    HasLastPosition = false
+    LooksStuck = false
+    DetourCount = 0
+    if Self.GetActorValue("Variable05") != 0.0
+        Self.SetActorValue("Variable05", 0.0)
+        Self.EvaluatePackage()
+    endif
+EndFunction
+
+float Function GetFlatDistance(float pointX, float pointY, Actor player)
+    float gapX = player.GetPositionX() - pointX
+    float gapY = player.GetPositionY() - pointY
+    return Math.sqrt(gapX * gapX + gapY * gapY)
+EndFunction
+
+bool Function IsTooSoonToJudge()
+    {명령이나 전투 상태 변화는 검사를 곧바로 돌게 한다. 그렇게 앞당겨진 검사에서는 아직 출발하지 않은 도로롱도
+     멈춰 있는 것으로 보이고, 셀 때마다 수가 빨리 찬다. 원래 간격만큼 지났을 때만 판정하게 한다.}
+    float elapsed = Utility.GetCurrentRealTime() - LastPositionTime
+    return HasLastPosition && elapsed >= 0.0 && elapsed < GetCheckInterval() * 0.75
+EndFunction
+
+bool Function HasStoodStill()
+    {지난 검사 뒤로 거의 움직이지 않았는지 확인하고 지금 자리를 적어 둔다.
+     거리로는 알 수 없다. 달리는 플레이어를 잘 따라올 때도 거리는 일정하다.
+     킁킁거리기처럼 동작이 몸을 움직이는 동안에는 막힌 것이 아니라 잠시 멈춘 것이다.}
+    float hereX = Self.GetPositionX()
+    float hereY = Self.GetPositionY()
+    float moved = Math.sqrt((hereX - LastX) * (hereX - LastX) + (hereY - LastY) * (hereY - LastY))
+    ; 바위에 걸린 도로롱도 몸을 대고 뛰느라 조금씩 꿈틀거린다. 막 출발한 도로롱은 1초면 이보다 멀리 간다.
+    bool still = HasLastPosition && moved < GetApproachProgressDistance() * 2.0
+    LastX = hereX
+    LastY = hereY
+    LastPositionTime = Utility.GetCurrentRealTime()
+    HasLastPosition = true
+    return still && !Self.GetAnimationVariableBool("bAnimationDriven")
+EndFunction
+
+Function TakeDetour()
+    {길을 찾아오는 패키지(DoroDetourPackage)로 바꾼다. 따라가기 요청은 길을 찾지 않고 곧장 가게 하며
+     패키지보다 앞서므로 푼다. 다른 처리가 따라가기를 다시 걸었을 수 있어 검사 때마다 부른다.}
+    Self.SetDontMove(false)
+    Self.SetActorValue("Variable05", 1.0)
+    Self.EvaluatePackage()
+    Self.ClearKeepOffsetFromActor()
+EndFunction
+
+bool Function IsAtGoal(Actor player)
+    {플레이어가 아직 그 자리에 있는지. 바위에서 바로 밑의 땅으로 내려온 것도 자리를 옮긴 것이다.}
+    float gapZ = Math.abs(player.GetPositionZ() - GoalZ)
+    return gapZ <= 48.0 && GetFlatDistance(GoalX, GoalY, player) <= GetApproachDistance()
+EndFunction
+
+Function ForgetGoal()
+    {새로 동행을 시키면 DoroFollowerController가 부른다. 같은 자리에서도 처음부터 다시 돕는다.}
+    RescuedToGoal = false
+    StayedBelowGoal = false
+EndFunction
+
+Function AimAt(Actor player)
+    {플레이어가 자리를 옮겼으면 새 자리를 적고, 옛 자리에서 해 본 것은 잊는다.}
+    if !IsAtGoal(player)
+        GoalX = player.GetPositionX()
+        GoalY = player.GetPositionY()
+        GoalZ = player.GetPositionZ()
+        ForgetGoal()
+    endif
+EndFunction
+
+Function StartDetour(Actor player)
+    AimAt(player)
+    ForgetApproachProgress()
+    LooksStuck = false
+    DetourCount = 4 ; 지금까지 한 번 멈춰 있었다
+    TakeDetour()
+EndFunction
+
+Function ContinueDetour(Actor player, float dist, bool still, bool isBelow)
+    {길을 찾아오게 두다가 StuckCheckLimit번 멈춰 있었거나, 너무 오래 헤맸거나, 먼 길로 너무 멀어졌으면 순간이동한다.
+     걷고 있을 때는 천천히 센다. 전투 중에는 검사가 잦으므로 더 천천히 세어야 돌아올 틈이 있다.}
+    if still
+        DetourCount += 4
+    elseif IsCombatActive()
+        DetourCount += 1
+    else
+        DetourCount += 2
+    endif
+
+    bool gaveUp = DetourCount >= GetStuckCheckLimit() * 4
+    ; 울타리 끝까지 돌아가는 것처럼 먼 길이다. 끝까지 걷게 두는 것보다 순간이동이 빠르다.
+    bool wentFar = dist > GetCombatTeleportDistance()
+    bool playerStayed = IsAtGoal(player)
+    bool chasing = !still && !playerStayed
+    if chasing && (gaveUp || dist >= GetStuckTeleportDistance())
+        ; 막힌 곳은 벗어났고 플레이어가 달아나는 중이다. 더 빠른 평소 따라가기로 돌아간다.
+        ResetApproachTracking()
+        ApproachPlayer(player)
+    elseif !gaveUp && !wentFar
+        TakeDetour()
+    elseif isBelow
+        ; 올라갈 길은 없지만 바로 아래까지 왔다. 순간이동할 까닭은 아니다.
+        AimAt(player)
+        StayedBelowGoal = true
+        ResetApproachTracking()
+        ApproachPlayer(player)
+    elseif playerStayed && RescuedToGoal
+        ; 순간이동해도 플레이어 곁에 서지 못하는 자리다. 되풀이하지 않고 처음부터 다시 해 본다.
+        ResetApproachTracking()
+        ApproachPlayer(player)
+    else
+        TeleportNearPlayer(player)
+        AimAt(player)
+        RescuedToGoal = true
+    endif
 EndFunction
 
 bool Function IsApproachStuck(float dist)
@@ -299,15 +450,45 @@ Function RunTeleportCheck()
         ; 치유하느라 서 있는 것이다. 걷게 하지 않고, 막힌 것으로 세지도 않는다.
         ResetApproachTracking()
     elseif dist > GetApproachDistance()
-        if trackStuck && IsApproachStuck(dist)
-            TeleportNearPlayer(player)
-        else
-            if !trackStuck
-                ResetApproachTracking()
-            endif
+        ; 플레이어가 조금 높은 곳에 있고 그 아래까지 왔다. 바로 밑에 섰으면 도착한 것이다.
+        ; 밑까지 가지 못하고 멈췄으면 벽이나 단의 옆면에 막힌 것일 수 있어 길을 한 번만 찾아본다.
+        float flatDistance = GetFlatDistance(Self.GetPositionX(), Self.GetPositionY(), player)
+        bool isBelow = !trackStuck && flatDistance <= GetApproachDistance()
+        bool isUnderfoot = isBelow && DetourCount == 0 && flatDistance <= GetFollowRadius()
+        if isUnderfoot || (isBelow && StayedBelowGoal && IsAtGoal(player))
+            ResetApproachTracking()
             ApproachPlayer(player)
+        elseif IsTooSoonToJudge()
+            if DetourCount > 0
+                TakeDetour()
+            else
+                ApproachPlayer(player)
+            endif
+        else
+            bool still = HasStoodStill()
+            if DetourCount > 0
+                ContinueDetour(player, dist, still, isBelow)
+            elseif still && !LooksStuck
+                LooksStuck = true
+                ApproachPlayer(player)
+            elseif trackStuck && IsApproachStuck(dist)
+                TeleportNearPlayer(player)
+            elseif still
+                StartDetour(player)
+            else
+                LooksStuck = false
+                if !trackStuck
+                    ForgetApproachProgress()
+                endif
+                ApproachPlayer(player)
+            endif
         endif
     else
+        bool cameByDetour = DetourCount > 0
+        RescuedToGoal = false
         ResetApproachTracking()
+        if cameByDetour
+            ApproachPlayer(player)
+        endif
     endif
 EndFunction

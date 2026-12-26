@@ -511,6 +511,11 @@ Function ApplyCurrentMode()
         return
     endif
 
+    DoroAutoTeleport teleportModule = GetTeleportModule()
+    if teleportModule != None
+        teleportModule.ResetApproachTracking()
+    endif
+
     if IsActiveFollower()
         ApplyPassiveMode()
     endif
@@ -570,11 +575,6 @@ Function QueueLoadRecovery()
         HealDueTime = now
     endif
 
-    DoroAutoTeleport teleportModule = GetTeleportModule()
-    if teleportModule != None
-        teleportModule.ResetApproachTracking()
-    endif
-
     ScheduleNextTick(now)
 EndFunction
 
@@ -623,6 +623,11 @@ Function StartFollowing()
 
     if DoroWaitFaction != None && Self.IsInFaction(DoroWaitFaction)
         Self.RemoveFromFaction(DoroWaitFaction)
+    endif
+
+    DoroAutoTeleport teleportModule = GetTeleportModule()
+    if teleportModule != None
+        teleportModule.ForgetGoal()
     endif
 
     ApplyCurrentMode()
@@ -753,7 +758,9 @@ Event OnUpdate()
         endif
     endif
 
-    ScheduleNextTick(now)
+    ; 게임 함수를 부를 때마다 한 프레임씩 기다리므로 여기까지 1초 넘게 걸리기도 한다.
+    ; 시각을 다시 재야 그만큼 다음 검사가 밀리지 않는다.
+    ScheduleNextTick(Utility.GetCurrentRealTime())
 EndEvent
 
 Event OnCombatStateChanged(Actor akTarget, int aeCombatState)

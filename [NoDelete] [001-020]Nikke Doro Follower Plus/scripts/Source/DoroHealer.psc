@@ -352,15 +352,15 @@ EndFunction
 
 float Function MeasureSpeed(float now)
     {지난 검사부터 지금까지의 평균 속도 (초당 유닛). 비교할 자리가 없으면 달리는 중으로 본다.}
-    float x = Self.GetPositionX()
-    float y = Self.GetPositionY()
+    float hereX = Self.GetPositionX()
+    float hereY = Self.GetPositionY()
     float speed = 9999.0
     if LastMoveCheckTime > 0.0 && now > LastMoveCheckTime
-        speed = Math.sqrt((x - LastX) * (x - LastX) + (y - LastY) * (y - LastY)) / (now - LastMoveCheckTime)
+        speed = Math.sqrt((hereX - LastX) * (hereX - LastX) + (hereY - LastY) * (hereY - LastY)) / (now - LastMoveCheckTime)
     endif
 
-    LastX = x
-    LastY = y
+    LastX = hereX
+    LastY = hereY
     LastMoveCheckTime = now
     return speed
 EndFunction

@@ -10,8 +10,8 @@ Starts from the original backup and applies all modifications:
 6. Add hidden storage CONT 0x01000D87 and custom state FACT records
 7. Add heal-pose / tired / tireless state FACT records and the rest-toggle dialogue branches
 8. Point the loop SNDR at the _LP wavs and set its static attenuation to 70% volume
-9. Add a stay-in-place PACK 0x01000DA8 ahead of the NPC's sandbox package while Doro is with the player,
-   following or waiting
+9. Add PACKs 0x01000DA9 (find a way around an obstacle to the player) and 0x01000DA8 (stay in place) ahead of
+   the NPC's sandbox package. Both run only while Doro is with the player
 """
 
 import os
@@ -57,10 +57,20 @@ DORO_REST_BRANCH_FORMID = 0x01000DA5
 DORO_REST_DIAL_FORMID = 0x01000DA6
 DORO_REST_INFO_FORMID = 0x01000DA7
 DORO_STAY_PACKAGE_FORMID = 0x01000DA8
+DORO_DETOUR_PACKAGE_FORMID = 0x01000DA9
+DORO_SANDBOX_PACKAGE_FORMID = 0x0001B217  # Skyrim.esm; the package Doro had before the two above
 TRAVEL_PACKAGE_TEMPLATE_FORMID = 0x00016FAA  # Skyrim.esm Travel
+FOLLOW_PACKAGE_TEMPLATE_FORMID = 0x00019B2C  # Skyrim.esm Follow
+PLAYER_REF_FORMID = 0x00000014
+DETOUR_ACTOR_VALUE = 72  # Variable05, set by DoroAutoTeleport.TakeDetour
 # NoCombatAlert, IgnoreCombat and the bit vanilla sets on every package; type Package; no
 # interrupt override; walk; no interrupts.
 STAY_PACKAGE_DATA = struct.pack('<IBBBBHH', 0x08101000, 0x12, 0, 0, 0, 0, 0)
+# The same with AllowSwimming and PreferredSpeed; run.
+DETOUR_PACKAGE_DATA = struct.pack('<IBBBBHH', 0x08143000, 0x12, 0, 2, 0, 0, 0)
+# Doro comes this close, and starts moving again beyond the second distance. Both are below the 120 units at which
+# DoroAutoTeleport counts Doro as arrived; otherwise Doro could stop short and be teleported.
+DETOUR_PACKAGE_RADII = (64.0, 96.0)
 DORO_LOOP_SNDR_FORMID = 0x01000D83
 # The loop is played by the engine through Doro's inherited audio template
 # (NPC_ CSCR -> AudioTemplateDORO CSDT 7 -> SNDR), exactly like vanilla
@@ -257,21 +267,19 @@ def validate_loop_sound_source(data: bytes, entries: list) -> list[str]:
     return errors
 
 
-def validate_stay_package(entries: list) -> list[str]:
-    """Check that a recruited Doro runs its stay package ahead of the sandbox package."""
+def validate_packages(entries: list) -> list[str]:
+    """Check that a recruited Doro detours or stays instead of running the sandbox package."""
     packs = [(formid, payload) for signature, formid, payload, _ in entries if signature == b'PACK']
-    if [formid for formid, _ in packs] != [DORO_STAY_PACKAGE_FORMID]:
-        return [f"PACK records={[f'0x{formid:08X}' for formid, _ in packs]}, expected only the stay package"]
-
-    errors = []
-    subrecords = parse_subrecords_strict(packs[0][1])
-    conditions = [payload for signature, payload in subrecords if signature == b'CTDA']
-    if conditions != [build_active_condition(True)]:
-        errors.append("stay package must run exactly while Doro is in DoroActiveFaction")
-    if [payload for signature, payload in subrecords if signature == b'PKDT'] != [STAY_PACKAGE_DATA]:
-        errors.append("stay package must ignore combat and allow no interrupts")
-    if [payload for signature, payload in subrecords if signature == b'PLDT'] != [struct.pack('<III', 12, 0, 0)]:
-        errors.append("stay package must target Doro's own position with radius 0")
+    expected = {
+        DORO_DETOUR_PACKAGE_FORMID: build_detour_package_record_data(),
+        DORO_STAY_PACKAGE_FORMID: build_stay_package_record_data(),
+    }
+    if sorted(formid for formid, _ in packs) != sorted(expected):
+        return [f"PACK records={[f'0x{formid:08X}' for formid, _ in packs]}, expected the detour and stay packages"]
+    errors = [
+        f"PACK 0x{formid:08X} is not the package this script builds"
+        for formid, payload in packs if payload != expected[formid]
+    ]
 
     npc = [payload for signature, formid, payload, _ in entries if signature == b'NPC_' and formid == DORO_NPC_FORMID]
     if len(npc) != 1:
@@ -280,10 +288,10 @@ def validate_stay_package(entries: list) -> list[str]:
         struct.unpack('<I', payload)[0]
         for signature, payload in parse_subrecords_strict(npc[0]) if signature == b'PKID'
     ]
-    if len(packages) < 2 or packages[0] != DORO_STAY_PACKAGE_FORMID:
+    if packages != [*expected, DORO_SANDBOX_PACKAGE_FORMID]:
         errors.append(
             f"Doro packages={[f'0x{formid:08X}' for formid in packages]}, "
-            "expected the stay package first and the original package after it"
+            "expected the detour package, the stay package and the sandbox package in this order"
         )
     return errors
 
@@ -341,7 +349,7 @@ def validate_required_records(data: bytes) -> list[str]:
     exactly_one(b'CONT', DORO_STORAGE_CONT_FORMID, 'DoroHiddenStorage')
 
     errors.extend(validate_loop_sound_source(data, entries))
-    errors.extend(validate_stay_package(entries))
+    errors.extend(validate_packages(entries))
 
     dialogue_links = (
         (DORO_REHIRE_BRANCH_FORMID, DORO_REHIRE_DIAL_FORMID, 'Recruit'),
@@ -705,6 +713,32 @@ def build_fact_grup() -> bytes:
     return build_grup_header(24 + len(content), b'FACT', 0) + content
 
 
+def build_package_record_data(edid: bytes, pkdt: bytes, conditions: tuple, template: int,
+                              template_version: int, inputs: list, xnam: int) -> bytes:
+    """Build PACK data that fills in a Skyrim.esm package template.
+
+    `inputs` holds (index, type name, value signature, value) in the template's order.
+    """
+    event = (
+        build_subrecord('INAM', struct.pack('<I', 0))
+        + build_subrecord('PDTO', struct.pack('<II', 0, 0))
+    )
+    data = build_subrecord('EDID', edid + b'\x00')
+    data += build_subrecord('PKDT', pkdt)
+    data += build_subrecord('PSDT', bytes.fromhex('ffff00ffff00000000000000'))
+    for condition in conditions:
+        data += build_subrecord('CTDA', condition)
+    data += build_subrecord('PKCU', struct.pack('<III', len(inputs), template, template_version))
+    for _, type_name, signature, value in inputs:
+        data += build_subrecord('ANAM', type_name + b'\x00') + build_subrecord(signature, value)
+    for index, *_ in inputs:
+        data += build_subrecord('UNAM', struct.pack('<B', index))
+    data += build_subrecord('XNAM', struct.pack('<B', xnam))
+    for marker in ('POBA', 'POEA', 'POCA'):  # on begin, on end, on change
+        data += build_subrecord(marker, b'') + event
+    return data
+
+
 def build_stay_package_record_data() -> bytes:
     """Build PACK data that keeps a recruited Doro from going back to where it was placed.
 
@@ -718,34 +752,52 @@ def build_stay_package_record_data() -> bytes:
     The package ignores combat and allows no interrupts, as Skyrim.esm does for actors that
     must stand still.
     """
-    event = (
-        build_subrecord('INAM', struct.pack('<I', 0))
-        + build_subrecord('PDTO', struct.pack('<II', 0, 0))
+    return build_package_record_data(
+        b'DoroStayPackage', STAY_PACKAGE_DATA, (build_active_condition(True),),
+        TRAVEL_PACKAGE_TEMPLATE_FORMID, 3,
+        [
+            (0, b'Location', 'PLDT', struct.pack('<III', 12, 0, 0)),  # near self, radius 0
+            (2, b'Bool', 'CNAM', b'\x00'),  # ride a horse
+            (4, b'Bool', 'CNAM', b'\x00'),  # prefer the preferred path
+        ],
+        0x01,
     )
-    data = build_subrecord('EDID', b'DoroStayPackage\x00')
-    data += build_subrecord('PKDT', STAY_PACKAGE_DATA)
-    data += build_subrecord('PSDT', bytes.fromhex('ffff00ffff00000000000000'))
-    data += build_subrecord('CTDA', build_active_condition(True))
-    data += build_subrecord('PKCU', struct.pack('<III', 3, TRAVEL_PACKAGE_TEMPLATE_FORMID, 3))
-    data += build_subrecord('ANAM', b'Location\x00')
-    data += build_subrecord('PLDT', struct.pack('<III', 12, 0, 0))  # near self, radius 0
-    for _ in range(2):  # ride a horse, prefer the preferred path
-        data += build_subrecord('ANAM', b'Bool\x00') + build_subrecord('CNAM', b'\x00')
-    for index in (0, 2, 4):  # Travel's data input indices, in the order given above
-        data += build_subrecord('UNAM', struct.pack('<B', index))
-    data += build_subrecord('XNAM', b'\x01')
-    for marker in ('POBA', 'POEA', 'POCA'):  # on begin, on end, on change
-        data += build_subrecord(marker, b'') + event
-    return data
+
+
+def build_detour_package_record_data() -> bytes:
+    """Build PACK data that brings a blocked Doro to the player along the navmesh.
+
+    The keep-offset that makes Doro follow heads straight for the player, so a rock or a wall
+    stops it for good. DoroAutoTeleport then sets Variable05 and drops the keep-offset, and this
+    package walks Doro around the obstacle. The faction conditions make a leftover Variable05
+    harmless once Doro waits or is dismissed.
+    """
+    near, far = DETOUR_PACKAGE_RADII
+    return build_package_record_data(
+        b'DoroDetourPackage', DETOUR_PACKAGE_DATA,
+        (build_active_condition(True), build_wait_condition(False), build_condition(0x0E, 1.0, DETOUR_ACTOR_VALUE)),
+        FOLLOW_PACKAGE_TEMPLATE_FORMID, 4,
+        [
+            (0, b'SingleRef', 'PTDA', struct.pack('<III', 0, PLAYER_REF_FORMID, 0)),
+            (1, b'Float', 'CNAM', struct.pack('<f', near)),
+            (2, b'Float', 'CNAM', struct.pack('<f', far)),
+            (4, b'Bool', 'CNAM', b'\x01'),  # accompany
+            (6, b'Bool', 'CNAM', b'\x00'),  # ride a horse
+            (8, b'Bool', 'CNAM', b'\x00'),  # need line of sight
+        ],
+        0x05,
+    )
 
 
 def build_pack_grup() -> bytes:
-    """Build top-level PACK GRUP with Doro's stay package."""
-    pack_data = build_stay_package_record_data()
-    pack_record = build_record_header(
-        'PACK', len(pack_data), 0, DORO_STAY_PACKAGE_FORMID, internal_ver=44
-    ) + pack_data
-    return build_grup_header(24 + len(pack_record), b'PACK', 0) + pack_record
+    """Build top-level PACK GRUP with Doro's stay and detour packages."""
+    records = b''
+    for formid, pack_data in (
+        (DORO_STAY_PACKAGE_FORMID, build_stay_package_record_data()),
+        (DORO_DETOUR_PACKAGE_FORMID, build_detour_package_record_data()),
+    ):
+        records += build_record_header('PACK', len(pack_data), 0, formid, internal_ver=44) + pack_data
+    return build_grup_header(24 + len(records), b'PACK', 0) + records
 
 
 def build_dial_record_data(edid: str, full_text: str, pnam: int, bnam: int,
@@ -901,7 +953,7 @@ def main():
             s_off = 0
             aidt_modified = False
             acbs_modified = False
-            stay_package_added = False
+            packages_added = False
             while s_off < len(old_data):
                 s_sig = old_data[s_off:s_off+4].decode('ascii', errors='replace')
                 s_size = struct.unpack_from('<H', old_data, s_off+4)[0]
@@ -932,12 +984,13 @@ def main():
                     modified_data += old_data[s_off:s_off+6] + bytes(acbs_bytes)
                     print(f"  ACBS Flags: 0x{old_flags:08X} -> 0x{new_flags:08X} (Invulnerable)")
                     acbs_modified = True
-                elif s_sig == 'PKID' and not stay_package_added:
-                    # The first package whose conditions pass runs, so ours goes in front.
-                    modified_data += build_subrecord('PKID', struct.pack('<I', DORO_STAY_PACKAGE_FORMID))
+                elif s_sig == 'PKID' and not packages_added:
+                    # The first package whose conditions pass runs, so ours go in front.
+                    for formid in (DORO_DETOUR_PACKAGE_FORMID, DORO_STAY_PACKAGE_FORMID):
+                        modified_data += build_subrecord('PKID', struct.pack('<I', formid))
+                        print(f"  PKID 0x{formid:08X} 추가")
                     modified_data += old_data[s_off:s_off+s_total]
-                    print(f"  PKID 0x{DORO_STAY_PACKAGE_FORMID:08X} 추가 (함께하는 동안 제자리)")
-                    stay_package_added = True
+                    packages_added = True
                 else:
                     modified_data += old_data[s_off:s_off+s_total]
 
@@ -947,8 +1000,8 @@ def main():
                 print("  경고: AIDT 서브레코드를 찾지 못했습니다!")
             if not acbs_modified:
                 print("  경고: ACBS 서브레코드를 찾지 못했습니다!")
-            if not stay_package_added:
-                print("  오류: PKID 서브레코드를 찾지 못해 대기 패키지를 넣지 못했습니다.")
+            if not packages_added:
+                print("  오류: PKID 서브레코드를 찾지 못해 길 찾기와 대기 패키지를 넣지 못했습니다.")
                 return False
 
             # --- Step B: Prepend VMAD subrecord ---
@@ -1282,7 +1335,7 @@ def main():
     print(f"  CONT GRUP 추가: formID=0x{DORO_STORAGE_CONT_FORMID:08X}, size={len(new_cont_grup)}")
 
     new_pack_grup = build_pack_grup()
-    print(f"  PACK GRUP 추가: formID=0x{DORO_STAY_PACKAGE_FORMID:08X}, size={len(new_pack_grup)}")
+    print(f"  PACK GRUP 추가: size={len(new_pack_grup)}")
 
     dlbr_records = []
     for topic in custom_topics:
@@ -1562,7 +1615,7 @@ def main():
         for error in required_record_errors:
             print(f"    {error}")
         return False
-    print("  FACT 5개 / CONT 1개 / PACK 1개 / DLBR 8개와 양방향 DIAL 연결 확인 OK!")
+    print("  FACT 5개 / CONT 1개 / PACK 2개 / DLBR 8개와 양방향 DIAL 연결 확인 OK!")
 
     # Preserve the last valid ESP until the fully written replacement is durable.
     temp_output_path = None

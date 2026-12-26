@@ -110,6 +110,8 @@ class World:
     def IsCheering(self): return CHEER in self.factions
     def RefreshFollowMode(self): self.teleport["RefreshFollowMode"]()
     def EndPoses(self): self.script["EndPoses"]()
+    def ResetApproachTracking(self): self.teleport["ResetApproachTracking"]()
+    def ForgetGoal(self): self.teleport["ForgetGoal"]()
     def RunTeleportCheck(self): self.teleport["RunTeleportCheck"]()
     def RunHealCheck(self): self.script["RunHealCheck"]()
     def GetCheckInterval(self): return 4.0
@@ -181,6 +183,8 @@ class World:
     def GetActorValuePercentage(self, name): return self.health
 
     def GetActorValue(self, name):
+        if name != "Health":
+            return 0.0
         self.on_measure()
         return self.health * 300
 
@@ -297,20 +301,24 @@ def teleport_leaves_healer_alone() -> None:
             world.run(3)
         record = {
             name: (lambda *args, name=name: calls.append(name))
-            for name in ("SetDontMove", "EvaluatePackage", "MoveTo", "ClearKeepOffsetFromActor", "KeepOffsetFromActor")
+            for name in ("SetDontMove", "SetActorValue", "EvaluatePackage", "MoveTo", "ClearKeepOffsetFromActor",
+                         "KeepOffsetFromActor")
         }
         doro = type("Doro", (), {
             **{name: staticmethod(call) for name, call in record.items()},
-            **{name: staticmethod(getattr(world, name)) for name in ("IsInFaction", "GetDistance", "IsInCombat", "IsCheering")},
+            **{name: staticmethod(getattr(world, name)) for name in (
+                "IsInFaction", "GetDistance", "GetPositionX", "GetPositionY", "IsInCombat", "IsCheering", "GetActorValue")},
             "GetPositionZ": staticmethod(lambda: 0.0), "Is3DLoaded": staticmethod(lambda: True),
+            "GetAnimationVariableBool": staticmethod(lambda name: False),
         })()
         world.GetPositionZ = lambda: 0.0
         module = load_script("DoroAutoTeleport.psc", {
-            "Self": doro, "Game": world, "Math": type("Math", (), {"abs": staticmethod(abs)}),
+            "Self": doro, "Game": world, "Utility": world, "Math": type("Math", (), {"abs": staticmethod(abs), "sqrt": staticmethod(sqrt)}),
             "DoroCollision": type("Native", (), {"SetCharacterCollisionDisabled": staticmethod(lambda *_: True)}),
         })
         module.update(DoroActiveFaction=ACTIVE, DoroWaitFaction=WAIT)
         for _ in range(10):
+            world.real += 4.0
             module["RunTeleportCheck"]()
         assert bool(calls) != cheering, f"치유 중 {cheering}, 거리 {distance}: 순간이동 모듈의 호출 {calls[:4]}"
 

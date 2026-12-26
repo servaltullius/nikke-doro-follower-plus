@@ -81,37 +81,56 @@ def replace_once(data: bytes, old: bytes, new: bytes, label: str) -> bytes:
     return data.replace(old, new)
 
 
-def stay_package_mutations(data: bytes) -> dict[str, bytes]:
-    """함께하는 도로롱이 원래 자리로 달려가거나 적을 보고 자리를 뜨게 만드는 잘못들."""
-    stay = rebuild.build_subrecord("PKID", struct.pack("<I", rebuild.DORO_STAY_PACKAGE_FORMID))
-    sandbox = rebuild.build_subrecord("PKID", struct.pack("<I", 0x0001B217))
-    recruited = rebuild.build_subrecord("CTDA", rebuild.build_active_condition(True))
-    here = rebuild.build_subrecord("PLDT", struct.pack("<III", 12, 0, 0))
-    editor = rebuild.build_subrecord("PLDT", struct.pack("<III", 3, 0, 0))
-    package = rebuild.build_stay_package_record_data()
-    calm = rebuild.build_subrecord("PKDT", rebuild.STAY_PACKAGE_DATA)
-    wary = {
-        "running from enemies": struct.pack("<IBBBBHH", 0x1000, 0x12, 0, 0, 0, 0, 0),
-        "reacting to its surroundings": struct.pack("<IBBBBHH", 0x08101000, 0x12, 0, 0, 0, 0xFEFF, 0),
-    }
+def duplicate_package(data: bytes, payload: bytes) -> bytes:
+    """같은 FormID의 패키지 레코드를 하나 더 넣고 그룹 크기를 맞춘다."""
+    start, end = data.index(payload) - 24, data.index(payload) + len(payload)
+    group = data.index(b"PACK", data.index(b"GRUP")) - 8
+    result = bytearray(data[:end] + data[start:end] + data[end:])
+    if data[start : start + 4] != b"PACK" or data[group : group + 4] != b"GRUP":
+        raise AssertionError("PACK record or group was not found where expected")
+    struct.pack_into("<I", result, group + 4, struct.unpack_from("<I", data, group + 4)[0] + end - start)
+    return bytes(result)
+
+
+def package_mutations(data: bytes) -> dict[str, bytes]:
+    """함께하는 도로롱이 길을 찾지 못하거나, 원래 자리로 달려가거나, 적을 보고 자리를 뜨게 만드는 잘못들."""
+    detour, stay, sandbox = (
+        rebuild.build_subrecord("PKID", struct.pack("<I", formid))
+        for formid in (rebuild.DORO_DETOUR_PACKAGE_FORMID, rebuild.DORO_STAY_PACKAGE_FORMID,
+                       rebuild.DORO_SANDBOX_PACKAGE_FORMID)
+    )
+    ours = detour + stay + sandbox
+    packages = {"stay": rebuild.build_stay_package_record_data(), "detour": rebuild.build_detour_package_record_data()}
+    recruited, dismissed = (rebuild.build_active_condition(value) for value in (True, False))
+    variable = [rebuild.build_condition(0x0E, value, rebuild.DETOUR_ACTOR_VALUE) for value in (1.0, 0.0)]
+    changes = (
+        ("stay", "only while waiting", "CTDA", recruited, rebuild.build_wait_condition(True)),
+        ("stay", "after dismissal", "CTDA", recruited, dismissed),
+        ("stay", "at the editor location", "PLDT", struct.pack("<III", 12, 0, 0), struct.pack("<III", 3, 0, 0)),
+        ("stay", "running from enemies", "PKDT", rebuild.STAY_PACKAGE_DATA,
+         struct.pack("<IBBBBHH", 0x1000, 0x12, 0, 0, 0, 0, 0)),
+        ("stay", "reacting to its surroundings", "PKDT", rebuild.STAY_PACKAGE_DATA,
+         struct.pack("<IBBBBHH", 0x08101000, 0x12, 0, 0, 0, 0xFEFF, 0)),
+        ("detour", "after dismissal", "CTDA", recruited, dismissed),
+        ("detour", "while waiting", "CTDA", *(rebuild.build_wait_condition(value) for value in (False, True))),
+        ("detour", "without being asked", "CTDA", *variable),
+        ("detour", "behind someone else", "PTDA", struct.pack("<III", 0, rebuild.PLAYER_REF_FORMID, 0),
+         struct.pack("<III", 0, rebuild.DORO_NPC_FORMID, 0)),
+        ("detour", "stopping at the shore", "PKDT", rebuild.DETOUR_PACKAGE_DATA,
+         struct.pack("<IBBBBHH", 0x08141000, 0x12, 0, 2, 0, 0, 0)),
+    )
     return {
-        "sandbox package first": replace_once(data, stay + sandbox, sandbox + stay, "Doro PKID pair"),
+        "sandbox package first": replace_once(data, ours, sandbox + detour + stay, "Doro PKID list"),
+        "stay package before the detour package": replace_once(data, ours, stay + detour + sandbox, "Doro PKID list"),
+        "stay package instead of the sandbox package": replace_once(data, ours, detour + stay + stay, "Doro PKID list"),
+        **{f"{name} package twice": duplicate_package(data, payload) for name, payload in packages.items()},
         **{
-            f"stay package {label}": replace_once(
-                data, package,
-                replace_once(package, recruited, rebuild.build_subrecord("CTDA", condition), "stay CTDA"), "stay PACK")
-            for label, condition in {
-                "only while waiting": rebuild.build_wait_condition(True),
-                "after dismissal": rebuild.build_active_condition(False),
-            }.items()
-        },
-        "stay package at the editor location": replace_once(
-            data, package, replace_once(package, here, editor, "stay PLDT"), "stay PACK"),
-        **{
-            f"stay package {label}": replace_once(
-                data, package,
-                replace_once(package, calm, rebuild.build_subrecord("PKDT", payload), "stay PKDT"), "stay PACK")
-            for label, payload in wary.items()
+            f"{name} package {label}": replace_once(
+                data, packages[name],
+                replace_once(packages[name], *(rebuild.build_subrecord(field, value) for value in (right, wrong)),
+                             f"{name} {field}"),
+                f"{name} PACK")
+            for name, label, field, right, wrong in changes
         },
     }
 
@@ -130,7 +149,7 @@ def main() -> int:
                 f"validator accepted an ESP with the {label.decode()} GRUP removed"
             )
 
-    for label, mutated in stay_package_mutations(data).items():
+    for label, mutated in package_mutations(data).items():
         if not rebuild.validate_required_records(mutated):
             raise AssertionError(f"validator accepted an ESP with the {label}")
 
