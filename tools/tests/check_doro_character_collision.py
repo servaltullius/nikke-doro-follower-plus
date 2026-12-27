@@ -2,6 +2,7 @@
 """Verify the Doro-only contracts of the native plugin: collision, foot IK height and following."""
 
 from pathlib import Path
+import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +23,7 @@ def main() -> None:
         encoding="utf-8"
     )
     teleport = (SOURCE_ROOT / "DoroAutoTeleport.psc").read_text(encoding="utf-8")
+    library = (SOURCE_ROOT / "DoroCollision.psc").read_text(encoding="utf-8")
 
     require(native, "Flags::kNoCharacterCollisions", "Doro controller flag")
     require(native, "Flags::kNotPushable", "Doro push prevention flag")
@@ -30,10 +32,22 @@ def main() -> None:
     require(native, "a_actor->IsPlayerRef()", "player-only movement guard")
     require(native, "FindCollidableRef", "collided reference lookup")
     require(native, "g_doroBase && a_actor->GetActorBase() == g_doroBase", "Doro identity")
-    require(native, "return IsDoro(static_cast<RE::Actor*>(collidedRef));", "Doro-only collision guard")
-    require(native, "auto collisionObject = controller->bumpedCharCollisionObject", "collision object lifetime guard")
-    require(native, "filterInfo |= kNoCollisionFlag", "temporary collision suppression")
-    require(native, "filterInfo &= ~kNoCollisionFlag", "collision filter restoration")
+
+    # The player goes through Doro on every move, not only after a bump: the game forgets the
+    # bump after each move that is not blocked. Her body is kept alive and collides again
+    # after the move, unless something else had turned its collision off.
+    passage = native[native.index("struct PlayerMovementHook") : native.index("// What a movement planner asks")]
+    if not (
+        passage.index("RememberDoro(FindActor(bumped.get()));")
+        < passage.index("const auto body = FindDoroNear(a_actor);\n\t\t\tif (!body) {")
+        < passage.index("const bool wasAlreadyDisabled = (filterInfo & kNoCollisionFlag) != 0;")
+        < passage.index("filterInfo |= kNoCollisionFlag;\n\n\t\t\tOriginal(a_actor, a_delta);")
+        < passage.index("if (!wasAlreadyDisabled) {\n\t\t\t\tfilterInfo &= ~kNoCollisionFlag;")
+    ):
+        raise AssertionError("the player does not go through Doro on every move")
+    require(passage, "if (!IsDoro(doro.get()) ||", "Doro-only collision guard")
+    require(passage, "static RE::hkRefPtr<RE::hkpRigidBody> FindDoroNear(", "collision object lifetime guard")
+    require(native, "RememberDoro(a_actor);\n\t\t} else {", "Doro known from the script call")
     require(native, "RELOCATION_ID(36359, 37350)", "movement hook relocation")
     require(native, "REL::VariantOffset{ 0xF0, 0xFB, 0x0 }", "SE/AE movement hook offsets")
 
@@ -70,10 +84,16 @@ def main() -> None:
         if forbidden in native:
             raise AssertionError(f"script VM taken from a fixed offset: {forbidden}")
 
-    # The movement hook overwrites five bytes of game code at a fixed offset.
-    guard = native.index("!= kCallRel32")
-    if not guard < native.index("return false;", guard) < native.index("write_call<5>", guard):
-        raise AssertionError("movement hook writes before checking for a call instruction")
+    # The movement hook overwrites a call in the game's code, and calls an unnamed entry of
+    # the table of either controller. All three have to be the functions that were read.
+    movement = native[native.index("struct PlayerMovementHook") :]
+    guard = movement.index(
+        "if (!move || !IsReplaceable(*move, RELOCATION_ID(36365, 37356)) ||\n"
+        "\t\t\t\t!IsReplaceable(proxy, kGetRigidBodyIndex, RELOCATION_ID(77251, 79137)) ||\n"
+        "\t\t\t\t!IsReplaceable(rigidBody, kGetRigidBodyIndex, RELOCATION_ID(77309, 79189))) {"
+    )
+    if not guard < movement.index("return false;", guard) < movement.index("write_call<5>(call, Thunk)", guard):
+        raise AssertionError("the movement hook writes before checking the game code")
 
     # KeepOffsetFromActor never turns the follower, and drops a request that arrives while an
     # animation moves the actor. The planner then goes on with the request before, so checking
@@ -81,11 +101,15 @@ def main() -> None:
     # while walking, and the planner gets each request once.
     require(
         native,
-        "const auto* actor = skyrim_cast<RE::Actor*>(a_planner->Owner());\n\t\t\tconst bool isDoro = IsDoro(actor);",
+        "auto* actor = skyrim_cast<RE::Actor*>(a_planner->Owner());\n\t\t\tconst bool isDoro = IsDoro(actor);",
         "Doro-only follow guard",
     )
-    require(native, "if (isDoro && a_plan->speed > 0.0f) {", "turning only while walking")
-    require(native, "a_plan->facing.z = a_plan->direction.z;", "turning to the walking direction")
+    require(
+        native,
+        "const bool walks = target && a_plan->speed > 0.0f;",
+        "walking only with a target and a speed",
+    )
+    require(native, "if (walks) {\n\t\t\t\t\ta_plan->facing.z = a_plan->direction.z;", "turning only while walking")
     keep = native[native.index("static void KeepOffset(") : native.index("static void Plan(")]
     remember = keep.index("_undelivered = FollowRequest{ a_target, a_offset, a_angle, a_catchUpRadius, a_followRadius };")
     if not keep.index("if (IsDoro(a_actor)) {") < remember < keep.index("_originalKeepOffset(a_actor, a_target, a_offset, a_angle, a_catchUpRadius, a_followRadius);"):
@@ -167,8 +191,39 @@ def main() -> None:
         < speeds.index("write_call<5>(speedsCall, GetSpeeds)")
     ):
         raise AssertionError("the speed hooks write before checking the game code")
-    if plan.index("if (isDoro && a_plan->speed > 0.0f) {") > plan.index("CatchUpHook::Follow("):
+    if plan.index("if (walks) {") > plan.index("CatchUpHook::Follow("):
         raise AssertionError("Doro speeds up without walking to the actor it follows")
+    # The scripts are told when she walks and gets nowhere. Time is what her animations are
+    # given, before they are sped up: in slow motion she needs longer for every step. Close to
+    # the player, right below them, or while she still turns, she is not blocked.
+    if update.index("_seconds.store(Seconds() + a_update.deltaTime,") > update.index("a_update.deltaTime *= applied;"):
+        raise AssertionError("a blocked Doro is timed with the speed of her own animation")
+    if not (
+        plan.index("if (isDoro) {\n\t\t\t\tconst auto target")
+        < plan.index("if (GetsNowhere(*actor, walks && ShouldAdvance(*actor, *a_plan, a_planner->request, away))) {")
+        < plan.index("AddTask([handle = actor->GetHandle()] { TellScripts(handle); });")
+    ):
+        raise AssertionError("the scripts are not told on the main thread that Doro is blocked")
+    advance = native[native.index("static bool ShouldAdvance(") : native.index("static bool GetsNowhere(")]
+    require(advance, "std::abs(turn) <= kFacesTheWay", "no report while turning")
+    require(advance, "a_away.Length() > a_request.catchUpRadius", "no report close to the player")
+    require(advance, "std::hypot(a_away.x, a_away.y) > a_request.followRadius", "no report right below the player")
+    require(
+        native,
+        "_stallWatch.Step(CatchUpHook::Seconds(), { place.x, place.y, place.z }, a_advances, CatchUpHook::RunSpeed());",
+        "game time and Doro's speed for the stall watch",
+    )
+    # The speeds that the game hands out are already scaled by her size and SpeedMult, so a
+    # spell that slows her down is in them.
+    if not (
+        speeds.index("speed *= scale;")
+        < speeds.index("_runSpeed.store(a_type.defaultData.speeds[Directions::kForward][RE::Movement::MaxSpeeds::kRun],")
+        < speeds.index("return found;")
+    ):
+        raise AssertionError("the stall watch does not learn how fast Doro is able to run")
+    # Nothing complains when the names differ: the event would just never arrive.
+    require(native, 'g_scripts->SendEvent(handle, "OnDoroBlocked", &arguments);', "blocked event")
+    require(controller, "Event OnDoroBlocked()", "blocked event handler")
     # A graph that is stopping refuses the walking direction, and the game does not send it
     # again. Without this, Doro can run after the player with its walk backward.
     start = native[native.index("struct MoveStartHook") : native.index("struct KeepOffsetHook")]
@@ -199,7 +254,17 @@ def main() -> None:
         if "SpeedMult" in script:
             raise AssertionError(f"the {name} script changes a speed that a save keeps")
 
-    require(native, '"LiftFootIkHeightLimit"sv', "foot IK registration")
+    # A script function that nobody registered returns 0 without a word.
+    declared = set(re.findall(r"Function (\w+)\(.*\) Global Native", library))
+    registered = set(re.findall(r'"(\w+)"sv, (?:actorType|"DoroCollision"sv)', native))
+    if not declared or declared != registered:
+        raise AssertionError(f"declared for scripts: {sorted(declared)}, registered: {sorted(registered)}")
+    # Slow motion may begin and end between two checks. Only a clock that runs in game time
+    # tells how much of it passed.
+    require(native, "REL::Relocation<float*> seconds{ RELOCATION_ID(517949, 404474) };", "game clock address")
+    require(teleport, "float elapsed = DoroCollision.GetGameSeconds() - LastPositionTime", "judgement by game time")
+    if "GetCurrentRealTime" in teleport:
+        raise AssertionError("the teleport script judges Doro by real time")
     require(controller, "DoroCollision.LiftFootIkHeightLimit(Self)", "Doro-only foot IK call")
 
     require(controller, "EnsureCharacterCollisionDisabled()", "controller helper")

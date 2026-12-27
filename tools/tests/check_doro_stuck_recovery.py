@@ -11,14 +11,20 @@ DoroFollowerController.psc와 DoroAutoTeleport.psc를 파이썬으로 옮겨(pap
 7. 게임이 느려 검사 한 번에 오래 걸려도 검사 간격은 밀리지 않고, 곁에 있으면 드물게 검사한다
 8. 전투 상태가 바뀔 때처럼 검사가 잇달아 돌아도 막힘을 잘못 세지 않는다
 9. 대기 동작을 마치고 막 출발한 도로롱은 막힌 것으로 보지 않는다
+10. DLL이 알려 오면 1초 안에 길을 찾기 시작한다. 검사 도중 언제 알려 와도 돌아온다
+11. 시간을 느리게 하는 외침이나 연출 도중에는 그만큼 천천히 판정한다. 검사 사이에 빠르기가 바뀌어도 같다
+12. 다른 팔로워 시스템이 데려간 도로롱은 건드리지 않는다
+DLL의 알림이 있을 때와 없을 때(DLL이 모르는 게임 버전)를 모두 돌린다. 알리는 규칙은 StallWatch.h의 값으로 흉내 낸다.
 그리고 스크립트가 쓰는 액터 값과 거리가 ESP의 길 찾기 패키지와 맞는지 대조한다.
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 from math import dist, hypot, inf, sin, sqrt
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +40,9 @@ SET_OFF = 0.3  # 대기 동작이 끝나고 발을 떼기까지 (게임에서 �
 STEP = 0.05
 WALL = 100.0  # x가 0인 곳에 y가 -WALL부터 WALL까지 막혀 있다
 NEAR, FAR = rebuild.DETOUR_PACKAGE_RADII
+STALL_WATCH = (ROOT / "skse/DoroCollision/src/StallWatch.h").read_text(encoding="utf-8")
+PROGRESS, PATIENCE, REMINDER = (
+    float(re.search(rf"{name} = ([\d.]+)", STALL_WATCH)[1]) for name in ("kProgress", "kPatience", "kReminder"))
 
 
 class Player:
@@ -67,10 +76,13 @@ class Spy:
 class World:
     """도로롱과 게임을 한데 둔 대역. 벽 왼쪽에 있는 도로롱을 오른쪽의 플레이어에게 가게 한다."""
 
+    reported = False  # DLL이 막힌 것을 알려 주는지
+
     def __init__(self, player: Player, x: float = -1.0, wall: float = WALL, way: float | None = WALL + 60):
         self.player, self.x, self.y, self.z = player, x, 0.0, 0.0
         self.wall, self.way = wall, way  # way는 벽을 돌아가는 모퉁이의 y. None이면 돌아갈 길이 없다
         self.now, self.due, self.factions = 100.0, inf, {ACTIVE}
+        self.scale, self.played, self.owed = 1.0, 0.0, 0.0  # 게임이 흐르는 빠르기, 게임에서 흐른 시간, 아직 흐르지 않은 몫
         self.follow, self.package, self.value, self.moving = None, STAY, 0.0, False
         self.frozen, self.cheering, self.drop = 0.0, False, None
         self.ready = 0.0  # 이때까지는 명령을 받고도 아직 출발하지 않는다
@@ -80,6 +92,7 @@ class World:
         self.detour_pace = RUN  # 길이 구불구불하면 이보다 천천히 나아간다
         self.wander = 0.0  # 돌아갈 길이 없을 때 벽을 따라 헤매는 속도
         self.teleports, self.detours, self.reach = [], 0, inf
+        self.stall = None  # DLL이 다음에 알릴 때와 지켜보기 시작한 자리
         self.lag, self.spent, self.checks = 0.0, 0.0, []  # 틱 하나를 처리하는 데 걸리는 시간, 이번 틱에 쓴 시간, 검사한 때
         self.on_call = self.on_native = lambda name: None
         names = {name: self for name in ("Self", "Utility", "Game", "Debug", "Math", "DoroCollision")}
@@ -100,6 +113,7 @@ class World:
     def stop_timer(self): self.due = inf
     def start_timer(self, seconds): self.due = self.now + self.spent + seconds
     def GetCurrentRealTime(self): return self.now + self.spent
+    def GetGameSeconds(self): return 50.0 + self.played + self.spent * self.scale
     def abs(self, value): return abs(value)
     def sqrt(self, value): return sqrt(value)
 
@@ -124,6 +138,7 @@ class World:
         self.teleport["RunTeleportCheck"]()
         self.spent = self.lag
 
+    def HandleBlocked(self): return self.teleport["HandleBlocked"]()
     def ResetApproachTracking(self): self.teleport["ResetApproachTracking"]()
     def ForgetGoal(self): self.teleport["ForgetGoal"]()
     def GetCurrentPackage(self): return self.package
@@ -203,12 +218,30 @@ class World:
             return
         self.x, self.y = x, y
 
+    def watch(self) -> None:
+        """따라붙는 반경 밖에서 걷는데도 PATIENCE초 동안 PROGRESS만큼 나아가지 못하면 알리고, 그대로면 REMINDER초마다 다시 알린다. main.cpp의 ShouldAdvance와 StallWatch"""
+        advances = (self.follow and self.moving and self.now >= max(self.frozen + SET_OFF, self.ready)
+                    and self.GetDistance(self.player) > self.follow[0] and self.gap > self.follow[1])
+        if not advances:
+            self.stall = None
+        elif self.stall is None or dist(self.stall[1], (self.x, self.y)) > PROGRESS:
+            self.stall = (self.played + PATIENCE, (self.x, self.y))
+        elif self.played >= self.stall[0]:
+            self.stall = (self.played + REMINDER, self.stall[1])
+            self.controller["OnDoroBlocked"]()
+
     def run(self, seconds: float, each=lambda: None) -> "World":
         end = self.now + seconds
         while self.now < end:
             self.now += STEP
             each()
-            self.walk()
+            self.owed += self.scale
+            if self.owed >= 1 - 1e-9:  # 느리면 여러 번에 한 번만 움직인다. 타이머와 시계는 그대로 간다
+                self.owed -= 1
+                self.played += STEP
+                self.walk()
+                if self.reported:
+                    self.watch()
             if self.now >= self.due:
                 self.due = inf
                 self.controller["OnUpdate"]()
@@ -240,6 +273,8 @@ def walks_around_a_wall() -> None:
         world.player.fighting, world.wiggle = fighting, wiggle
         world.run(start)
         world.player.x, world.reach, left = float(away), inf, world.now - 100
+        if World.reported:  # DLL은 0.6초 만에 알아챈다. 40씩 꿈틀거리면 한 번 꿈틀거리는 1.7초까지 걸린다
+            limit -= 3 if wiggle else 4
         world.run(20)
         case = f"모퉁이 {way:.0f}, 플레이어 {away} 앞, 전투 {fighting}, 꿈틀 {wiggle:.0f}"
         assert not world.teleports, f"{case}: 돌아올 수 있는데 순간이동했습니다"
@@ -272,7 +307,8 @@ def teleports_without_a_way() -> None:
         world = World(Player(float(away)), way=None)
         world.player.fighting = fighting
         world.run(40)
-        limit = 8 if fighting else 17
+        # 알아채는 데 DLL이 알리면 1.5초, 아니면 5.2초(walks_around_a_wall). 길이 없는 것은 1.2초씩 세 번 보고 안다
+        limit = (1.5 if world.reported else 5.2) + 3 * 1.2 + 1.0
         case = f"플레이어 {away} 앞, 전투 {fighting}"
         assert len(world.teleports) == 1 and world.gap <= 120, f"{case}: 순간이동 {len(world.teleports)}번"
         assert world.teleports[0] - 100 <= limit, f"{case}: {world.teleports[0] - 100:.1f}초 만에 순간이동했습니다"
@@ -283,6 +319,15 @@ def teleports_without_a_way() -> None:
         world.player.y = y
         world.run(75)
         assert len(world.teleports) == count, f"{count}번째 자리까지 순간이동 {len(world.teleports)}번"
+
+    # 높은 절벽 위라, 순간이동하면 곧바로 순간이동하는 거리보다 더 아래로 떨어진다
+    for height, fighting in ((950.0, True), (1900.0, False), (1900.0, True)):
+        world = World(Player(300.0, z=height), wall=400.0, way=None)
+        world.player.fighting, world.drop = fighting, -310.0
+        for count, y in enumerate((0, 150, 0), 1):
+            world.player.y = y
+            world.run(40)
+            assert len(world.teleports) == count, f"높이 {height:.0f}, {count}번째 자리까지 순간이동 {len(world.teleports)}번"
 
     for later, command in product((1.4, 3, 8), (False, True)):  # 한 번 구해 준 뒤 같은 자리에서 다시 막혔다
         world = World(Player(300.0), way=None)
@@ -324,6 +369,45 @@ def teleports_without_a_way() -> None:
             continue  # 이미 곁이다
         assert len(world.teleports) == 1 and world.teleports[0] < 114, f"{case}: 순간이동 {[round(when - 100, 1) for when in world.teleports]}"
         assert max(farthest) < 1300, f"{case}: {max(farthest):.0f}까지 멀어졌습니다"
+
+    # 따라오다 언제 막히든 길이 없으면 오래 서 있지 않는다. 1.3.4는 게임에서 12초쯤 서 있었다
+    for phase, away in product([count * 0.25 for count in range(16)], (200.0, 440.0)):
+        world = World(Player(-60.0), x=-200.0, way=None)
+        world.run(5 + phase)
+        world.player.x = away
+        world.run_until(lambda: world.x > -60 and world.pace == 0)
+        blocked = world.now
+        world.run_until(lambda: world.teleports)
+        limit = PATIENCE + 3 * 1.2 + 0.3 if world.reported else 5.2 + 3 * 1.2 + 1.5
+        assert world.now - blocked <= limit, f"길이 없는데 {world.now - blocked:.1f}초 서 있었습니다. 플레이어 {away} 앞, {phase}초 뒤"
+
+    # 좁은 곳에서는 천천히 출발한다. 게임에서 가장 느린 것은 2초에 46, 4초에 82를 갔다. 그 뒤로는 끝까지 걸어올 틈을 준다
+    for pace, way in product((14.0, 20.0), (300.0, 500.0, 750.0)):
+        world = World(Player(300.0), wall=way - 60, way=way)
+        world.run_until(lambda: world.value == 1)
+        world.detour_pace = pace
+        world.run(4.5)
+        world.detour_pace = RUN
+        world.run(20)
+        assert not world.teleports and world.gap <= 120, f"처음에 초당 {pace}로 나서는 도로롱을 순간이동했습니다. 모퉁이 {way}"
+
+    # 길을 찾기 시작하고도 늦게 출발할 때가 있다. 게임에서는 늦으면 2.1초였다. 메뉴를 닫은 직후처럼 검사가 먼저 돌 때도 그만큼은 기다린다
+    for late, away in product((1.0, 2.1), (200, 440)):
+        world = World(Player(float(away)))
+        world.run_until(lambda: world.value == 1)
+        world.ready = world.now + late
+        world.run(20)
+        assert not world.teleports and world.gap <= 120, f"{late}초 늦게 출발하는 도로롱을 순간이동했습니다. 플레이어 {away} 앞"
+
+    # 늦게 출발하면서 천천히 나서기도 한다. 게임의 여관에서는 1.2초마다 6, 6, 35, 70을 벗어났다
+    for late, pace, way in product((1.0, 2.1), (20.0, 30.0, 60.0), (300.0, 750.0)):
+        world = World(Player(300.0), wall=way - 60, way=way)
+        world.run_until(lambda: world.value == 1)
+        world.ready, world.detour_pace = world.now + late, pace
+        world.run(late + 4.5)
+        world.detour_pace = RUN
+        world.run(20)
+        assert not world.teleports and world.gap <= 120, f"{late}초 늦게 초당 {pace}로 나서는 도로롱을 순간이동했습니다. 모퉁이 {way}"
 
     world = World(Player(300.0), way=None)  # 곁에서 서성이는 플레이어
     world.run(40, lambda: setattr(world.player, "y", 80 * (int(world.now) % 6 - 3)))
@@ -377,6 +461,15 @@ def tolerates_standing_still() -> None:
         world.run(60, lambda world=world: setattr(world.player, "x", 300 + 250 * (int(world.now / 9) % 2)))
         assert not world.teleports and world.gap <= 300, f"{case}: 탁자 위에서 옮겨 다니는데 순간이동했습니다"
 
+    # 검사 사이의 아무 때나 두 단을 오간다. 단 아래에 멈춰 섰던 것을 세어 두면 옮겨 가자마자 순간이동한다
+    # DLL이 알릴 때는 정확히 5초마다 옮기면 드물게 순간이동한다. 1.3.4보다는 적다
+    for start, stay in product((30.0, 31.4, 32.8, 34.2, 35.6, 37.0), (7, 9, 12) if World.reported else (5, 7, 9, 12)):
+        world = World(Player(300.0, z=110.0), x=10.0)
+        world.ledge = 60.0
+        world.run(start)
+        world.run(45, lambda: setattr(world.player, "x", 300 + 250 * (int(world.now / stay) % 2)))
+        assert not world.teleports, f"두 단에 {stay}초씩 서는 플레이어에게 순간이동했습니다. 시작 {start}초"
+
     world = World(Player(300.0, z=130.0), x=10.0)  # 올라갈 길을 찾는 사이에 옆의 단으로 옮겨 갔다
     world.ledge = 70.0
     world.run_until(lambda: world.value == 1)
@@ -384,11 +477,14 @@ def tolerates_standing_still() -> None:
     world.run(60)
     assert world.detours == 1 and not world.teleports, f"옮겨 간 단 아래에서 길을 {world.detours - 1}번 더 찾았습니다"
 
-    world = World(Player(100.0, z=130.0), x=-200.0)  # 다리 위로 올라가는 길이 플레이어 바로 밑을 지난다
-    world.run_until(lambda: world.value == 1)
-    world.x = 100.0
-    world.run(5)
-    assert world.value == 1, "올라가는 길을 가다가 바로 밑에서 그만두었습니다"
+    # 다리 위로 올라가는 길이 플레이어 바로 밑을 지난다
+    for pace, before in product((60.0, 120.0, 240.0), (150, 300, 450, 600)):
+        world = World(Player(100.0, z=130.0), x=-200.0)
+        world.run_until(lambda: world.value == 1)
+        world.x, world.detour_pace = 100.0 - before, 0.0
+        while world.x < 300:
+            world.run(STEP, lambda: setattr(world, "x", world.x + pace * STEP))
+            assert world.value == 1, f"올라가는 길을 가다가 바로 밑에서 그만두었습니다. 초당 {pace}, {before} 앞에서부터"
 
 
 def obeys_commands_midway() -> None:
@@ -426,8 +522,8 @@ def obeys_commands_midway() -> None:
             world, calls, place = World(Player(away), way=None), [], []
 
             def interrupt(called) -> None:
-                if "MoveTo" in calls or world.gap < 1800 and world.teleport["DetourCount"] < 12:
-                    return
+                if "MoveTo" in calls or world.gap < 1800 and world.teleport["DetourCount"] < 10:
+                    return  # 순간이동하기로 정하는 마지막 검사의 앞부분부터 끼어든다
                 calls.append(called)
                 if len(calls) == nth:
                     place.append((world.x, world.y))
@@ -498,6 +594,47 @@ def recognizes_a_late_start() -> None:
         assert world.gap <= 120, f"{case}: 오지 못했습니다. 거리 {world.gap:.0f}"
 
 
+def judges_by_the_pace_of_the_game() -> None:
+    # 시간을 느리게 하는 동안에도 검사는 실제 시간으로 돈다. 그 사이에 도로롱이 걸을 수 있는 거리는 그만큼 짧다
+    for scale, start, lasts, away, fighting in product((0.1, 0.2, 0.3), (0.3, 1.1, 1.9, 5.0), (8, 16), (200, 440), (False, True)):
+        def slow(world: World) -> World:
+            world.player.fighting = fighting
+            world.run(start)
+            world.scale = scale
+            world.run(lasts)
+            world.scale = 1.0
+            return world
+
+        case = f"{start}초 뒤부터 {lasts}초 동안 {scale}배, 플레이어 {away} 앞, 전투 {fighting}"
+        world = slow(World(Player(float(away))))
+        world.run(20)
+        assert not world.teleports and world.gap <= 120, f"{case}: 벽을 돌아올 수 있는데 순간이동 {len(world.teleports)}번, 거리 {world.gap:.0f}"
+
+        world = slow(World(Player(10.0 + away), x=10.0))  # 벽 없이 곧장 가는 길
+        world.run(20)
+        assert not world.detours and world.gap <= 120, f"{case}: 따라오는 도로롱을 막힌 것으로 보았습니다"
+
+        world = slow(World(Player(float(away)), way=None))
+        world.run(10)
+        assert len(world.teleports) == 1 and world.gap <= 120, f"{case}: 길이 없는데 순간이동 {len(world.teleports)}번"
+
+
+    # 잠깐씩 느려진다. 연출은 1~3초에 끝나 검사 사이에 시작하고 끝나기도 한다
+    for scale, lasts, start, pace in product((0.1, 0.3), (0.5, 1.0, 2.0), (0.0, 0.3, 0.6, 1.3), (14.0, 20.0, RUN)):
+        world = World(Player(300.0), wall=240.0, way=300.0)
+        world.run_until(lambda: world.value == 1)
+        world.detour_pace = pace
+        world.run(start)
+        world.scale = scale
+        world.run(lasts)
+        world.scale = 1.0
+        world.run(4.5)
+        world.detour_pace = RUN
+        world.run(20)
+        case = f"길을 찾기 시작하고 {start}초 뒤 {lasts}초 동안 {scale}배, 초당 {pace:.0f}"
+        assert not world.teleports and world.gap <= 120, f"{case}: 걸어오는 도로롱을 순간이동했습니다"
+
+
 def checks_on_time() -> None:
     for lag, (fighting, interval) in product((0.0, 0.6, 1.2), ((False, 2.0), (True, 1.5))):
         world = World(Player(0.0), wall=-1.0)  # 벽이 없다
@@ -517,10 +654,97 @@ def checks_on_time() -> None:
 
 def returns_to_the_fast_follow() -> None:
     world = World(Player(300.0))
-    world.run(5)
-    assert world.value == 1, "막혔는데 길을 찾지 않습니다"
+    world.run_until(lambda: world.value == 1)
     world.run(20, lambda: setattr(world.player, "x", world.player.x + (370 * STEP if world.x > 0 else 0)))
     assert world.follow and world.gap <= 480 and not world.teleports, f"달아나는 플레이어에게서 {world.gap:.0f} 뒤처졌습니다"
+
+
+def answers_a_report_at_once() -> None:
+    for away, fighting, start in product((130, 440, 700), (False, True), (0.0, 0.7, 1.4)):
+        world = World(Player(-60.0))
+        world.player.fighting = fighting
+        world.run(start)
+        world.player.x, left = float(away), world.now
+        world.run_until(lambda: world.value == 1)
+        assert world.now - left <= PATIENCE + 0.4, f"플레이어 {away} 앞, 전투 {fighting}: 길 찾기까지 {world.now - left:.1f}초 걸렸습니다"
+
+    # 검사가 게임 함수를 부르는 사이사이에 알림이 끼어든다
+    for (away, way), fighting, checks in product(((130.0, 160.0), (440.0, 750.0), (700.0, 160.0)), (False, True), (1, 2, 3)):
+        def report(nth: int):
+            world, calls = World(Player(away), way=way), []
+            world.reported = False
+
+            def interrupt(called) -> None:
+                if len(world.checks) != checks:
+                    return
+                calls.append(called)
+                if len(calls) == nth:
+                    world.reported, world.reach = True, inf  # 이때부터는 DLL이 계속 지켜본다
+                    world.controller["OnDoroBlocked"]()
+
+            world.player.fighting, world.on_native = fighting, interrupt
+            world.run_until(lambda: len(world.checks) == checks)
+            assert not (world.follow and world.value), f"{checks}번째 검사의 {nth}번째 호출 도중 알림: 길 찾기와 곧장 가라는 요청이 함께 남았습니다"
+            world.on_native, left, counted = lambda name: None, world.now - 100, world.teleport["DetourCount"]
+            world.run(20)
+            return world, len(calls), world.reach - left, counted
+
+        for nth in range(1, report(0)[1] + 1):
+            world, _, took, counted = report(nth)
+            case = f"플레이어 {away:.0f} 앞, 전투 {fighting}, {checks}번째 검사의 {nth}번째 호출 도중 알림"
+            assert world.gap <= 120 and not world.teleports, f"{case}: 거리 {world.gap:.0f}, 순간이동 {len(world.teleports)}번"
+            assert took <= (7 if way < 200 else 10), f"{case}: 돌아오는 데 {took:.1f}초 걸렸습니다"
+            assert counted <= 4 * checks, f"{case}: 막 시작한 길 찾기를 {counted}까지 세었습니다"
+            assert world.follow and world.value == 0, f"{case}: 도착한 뒤 평소 따라가기로 돌아가지 않았습니다"
+
+    # 알림을 처리하는 사이사이에 검사가 돈다. 그 순간 플레이어가 곁으로 돌아왔거나 그대로 있다
+    for came_back, fighting in product((False, True), (False, True)):
+        def check(nth: int):
+            world, calls = World(Player(440.0)), []
+            world.reported, world.player.fighting = False, fighting
+            world.run(1.0)
+
+            def interrupt(called) -> None:
+                calls.append(called)
+                if len(calls) == nth:
+                    world.player.x = 60.0 if came_back else 440.0
+                    world.controller["OnCombatStateChanged"](world.player, 0)
+                    world.controller["OnUpdate"]()
+
+            world.on_native = interrupt
+            world.controller["OnDoroBlocked"]()
+            world.on_native = lambda name: None
+            return world, len(calls)
+
+        for nth in range(1, check(0)[1] + 1):
+            world, _ = check(nth)
+            count, case = world.teleport["DetourCount"], f"알림의 {nth}번째 호출 도중 검사, 플레이어 돌아옴 {came_back}, 전투 {fighting}"
+            assert count in (0, 4), f"{case}: 막 시작한 길 찾기를 {count}까지 세었습니다"
+            assert (world.value == 1) == (world.follow is None) == (count > 0), f"{case}: 길 찾기와 따라가기가 섞였습니다"
+
+    # 길을 찾기 시작하자마자 전투가 붙어 검사가 곧바로 돈다. 막혀 있던 자리와 견주어 또 멈췄다고 세면 안 된다
+    world = World(Player(440.0))
+    world.run_until(lambda: world.value == 1)
+    world.run(0.1)
+    world.player.fighting = True
+    world.controller["OnCombatStateChanged"](world.player, 1)
+    world.run(0.3)
+    assert world.teleport["DetourCount"] == 4, "막 시작한 길 찾기를 멈춘 것으로 세었습니다"
+
+    # 치유하려고 섰거나 기다리라고 했거나 곁에 온 뒤에 늦게 도착한 알림. 다른 팔로워 시스템이 데려간 뒤에도 따르지 않는다
+    for late in ("치유", "대기", "도착", "다른 팔로워"):
+        world = World(Player(440.0))
+        if late == "치유":
+            world.cheering, world.follow = True, (900.0, 900.0)
+        elif late == "도착":
+            world.player.x = 50.0
+        elif late == "다른 팔로워":
+            world.controller["HasManagedHumanFollowerState"] = lambda: True
+        else:
+            world.command("WaitHere")
+        before = (world.follow, world.package)
+        world.controller["OnDoroBlocked"]()
+        assert (world.follow, world.package) == before and not world.detours, f"{late} 중에 늦게 도착한 알림을 따랐습니다"
 
 
 def matches_the_plugin() -> None:
@@ -529,12 +753,24 @@ def matches_the_plugin() -> None:
     assert NEAR < FAR < source["GetApproachDistance"](), "길을 찾아온 도로롱이 도착으로 보는 거리 밖에 멈춥니다"
 
 
-def main() -> int:
-    for check in (walks_around_a_wall, teleports_without_a_way, keeps_following_a_runner, tolerates_standing_still,
-                  obeys_commands_midway, returns_to_the_fast_follow, judges_by_time_not_by_checks,
-                  recognizes_a_late_start, checks_on_time,
-                  matches_the_plugin):
+def run_check(check, reported: bool) -> str | None:
+    World.reported = reported
+    try:
         check()
+    except AssertionError as exc:
+        return f"DLL의 알림 {'있음' if reported else '없음'}: {exc}"
+    return None
+
+
+def main() -> int:
+    both = (walks_around_a_wall, teleports_without_a_way, keeps_following_a_runner, tolerates_standing_still,
+            obeys_commands_midway, returns_to_the_fast_follow, judges_by_time_not_by_checks,
+            recognizes_a_late_start, judges_by_the_pace_of_the_game, checks_on_time)
+    cases = [*product(both, (False, True)), (answers_a_report_at_once, True), (matches_the_plugin, True)]
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        failures = [failure for failure in pool.map(run_check, *zip(*cases)) if failure]
+    if failures:
+        raise AssertionError("\n".join(failures))
     print("Doro stuck recovery checks passed.")
     return 0
 

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <string_view>
 
@@ -19,11 +20,12 @@
 #include <spdlog/spdlog.h>
 
 #include "GameCode.h"
+#include "StallWatch.h"
 
 using namespace std::literals;
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 1, 3, 3, 0 },
+	.Version = REL::Version{ 1, 3, 5, 0 },
 	.Name = "DoroCollision"sv,
 	.Author = ""sv,
 	.SupportEmail = ""sv,
@@ -39,7 +41,15 @@ namespace
 	constexpr auto kNoCollisionFlag = static_cast<std::uint32_t>(RE::CFilter::Flag::kNoCollision);
 
 	RE::TESNPC* g_doroBase = nullptr;
-	std::atomic_bool g_loggedFirstSuppression = false;
+	std::atomic_bool g_loggedFirstPassage = false;
+
+	// The Doro that the player last came across. The next game may give its handle to another
+	// actor, so whoever reads it checks that it is Doro.
+	std::atomic<RE::RefHandle> g_knownDoro = 0;
+
+	// The script VM that SKSE handed over. CommonLibSSE looks for it at an offset that is wrong
+	// on 1.7.104.
+	RE::BSScript::IVirtualMachine* g_scripts = nullptr;
 
 	// Where BSAnimationGraphManager keeps its update lock: 98 on 1.5.97, A0 on 1.6.1170
 	// and 1.7.104. Waiting on any other address never ends, so it is read from the game
@@ -49,6 +59,13 @@ namespace
 	bool IsDoro(const RE::Actor* a_actor)
 	{
 		return a_actor && g_doroBase && a_actor->GetActorBase() == g_doroBase;
+	}
+
+	void RememberDoro(RE::Actor* a_actor)
+	{
+		if (IsDoro(a_actor)) {
+			g_knownDoro.store(a_actor->GetHandle().native_handle(), std::memory_order_relaxed);
+		}
 	}
 
 	bool SetCharacterCollisionDisabled(RE::Actor* a_actor, bool a_disabled)
@@ -65,6 +82,7 @@ namespace
 		using Flags = RE::CHARACTER_FLAGS;
 		if (a_disabled) {
 			controller->flags.set(Flags::kNotPushable, Flags::kNoCharacterCollisions);
+			RememberDoro(a_actor);
 		} else {
 			controller->flags.reset(Flags::kNotPushable, Flags::kNoCharacterCollisions);
 		}
@@ -150,85 +168,120 @@ namespace
 		return lifted;
 	}
 
-	bool IsDoroCollisionObject(RE::hkpRigidBody* a_collisionObject)
+	RE::Actor* FindActor(const RE::hkpRigidBody* a_body)
 	{
-		if (!a_collisionObject) {
-			return false;
-		}
-
-		auto* collidedRef = RE::TESHavokUtilities::FindCollidableRef(
-			a_collisionObject->collidable);
-		if (!collidedRef || collidedRef->IsNot(RE::FormType::ActorCharacter)) {
-			return false;
-		}
-
-		return IsDoro(static_cast<RE::Actor*>(collidedRef));
+		auto* ref = a_body ? RE::TESHavokUtilities::FindCollidableRef(a_body->collidable) : nullptr;
+		return ref && ref->Is(RE::FormType::ActorCharacter) ? static_cast<RE::Actor*>(ref) : nullptr;
 	}
 
+	// The Havok body that a character controller moves, or nullptr for one that has none, such
+	// as the player's. CommonLibSSE does not name this virtual function.
+	constexpr std::size_t kGetRigidBodyIndex = 0x10;
+
+	RE::hkpRigidBody* GetRigidBody(const RE::bhkCharacterController* a_controller)
+	{
+		using Function = RE::hkpRigidBody* (*)(const RE::bhkCharacterController*);
+		const auto* vtable = *reinterpret_cast<const Function* const*>(a_controller);
+		return vtable[kGetRigidBodyIndex](a_controller);
+	}
+
+	// Whether this address, which the running game calls, is the function that this plugin was
+	// written for. Another mod may have put its own there first, as Open Animation Replacer does.
+	bool IsReplaceable(std::uintptr_t a_function, REL::RelocationID a_expected)
+	{
+		const auto game = REL::Module::get().segment(REL::Segment::textx);
+		return GameCode::IsReplaceable(a_function, a_expected.address(), game.address(), game.size());
+	}
+
+	bool IsReplaceable(const REL::Relocation<std::uintptr_t>& a_vtable, std::size_t a_index, REL::RelocationID a_expected)
+	{
+		return IsReplaceable(reinterpret_cast<const std::uintptr_t*>(a_vtable.address())[a_index], a_expected);
+	}
+
+	std::optional<std::uintptr_t> ReadCallTarget(std::uintptr_t a_call)
+	{
+		constexpr std::size_t kCallSize = 5;
+		return GameCode::ReadCallTarget(a_call, { reinterpret_cast<const std::uint8_t*>(a_call), kCallSize });
+	}
+
+	// Doro does not collide while the game moves the player, so the player walks and attacks
+	// through her. For the rest of the frame she collides as usual, or she would fall through
+	// the floor.
+	//
+	// The game names the character that the player bumped into only after a move that was
+	// blocked, and forgets it after one that was not. Going by that alone, two moves out of
+	// three are lost: one is blocked, and in the next the game drops the motion of the
+	// animation because the contact is still there. So Doro is remembered once she is known.
 	struct PlayerMovementHook
 	{
 		static void Thunk(RE::Actor* a_actor, float a_delta)
 		{
-			if (!a_actor || !a_actor->IsPlayerRef()) {
+			const auto* controller = a_actor && a_actor->IsPlayerRef() ? a_actor->GetCharController() : nullptr;
+			if (!controller) {
 				Original(a_actor, a_delta);
 				return;
 			}
 
-			auto* controller = a_actor->GetCharController();
-			if (!controller || !controller->bumpedCharCollisionObject) {
+			if (const auto bumped = controller->bumpedCharCollisionObject) {
+				RememberDoro(FindActor(bumped.get()));
+			}
+
+			// Keeps the Havok object alive while the original movement call runs.
+			const auto body = FindDoroNear(a_actor);
+			if (!body) {
 				Original(a_actor, a_delta);
 				return;
 			}
 
-			// Keep the Havok object alive while the original movement call runs.
-			auto collisionObject = controller->bumpedCharCollisionObject;
-			if (!IsDoroCollisionObject(collisionObject.get())) {
-				Original(a_actor, a_delta);
-				return;
+			auto& filterInfo = body->collidable.broadPhaseHandle.collisionFilterInfo;
+			const bool wasAlreadyDisabled = (filterInfo & kNoCollisionFlag) != 0;
+			filterInfo |= kNoCollisionFlag;
+
+			Original(a_actor, a_delta);
+
+			if (!wasAlreadyDisabled) {
+				filterInfo &= ~kNoCollisionFlag;
 			}
 
-			auto& filterInfo = collisionObject->collidable.broadPhaseHandle.collisionFilterInfo;
-		const bool wasAlreadyDisabled = (filterInfo & kNoCollisionFlag) != 0;
-		filterInfo |= kNoCollisionFlag;
-
-		Original(a_actor, a_delta);
-
-		if (!wasAlreadyDisabled) {
-			filterInfo &= ~kNoCollisionFlag;
+			if (!g_loggedFirstPassage.exchange(true)) {
+				SKSE::log::info("DoroCollision: the player moves through Doro.");
+			}
 		}
 
-		if (!g_loggedFirstSuppression.exchange(true)) {
-			SKSE::log::info("DoroCollision: suppressed the first player/Doro movement collision.");
-		}
-	}
-
-		// Returns false without touching the game when the call to replace is not there.
+		// Returns false without touching the game when the call to replace is not there, or when
+		// either kind of character controller has another function where GetRigidBody was.
 		static bool Install()
 		{
-			REL::Relocation<std::uintptr_t> target{
-				RELOCATION_ID(36359, 37350),
-				REL::VariantOffset{ 0xF0, 0xFB, 0x0 }
-			};
-			constexpr std::uint8_t kCallRel32 = 0xE8;
-			if (*reinterpret_cast<const std::uint8_t*>(target.address()) != kCallRel32) {
+			const REL::Relocation<std::uintptr_t> update{ RELOCATION_ID(36359, 37350) };
+			const auto call = update.address() + REL::VariantOffset{ 0xF0, 0xFB, 0x0 }.offset();
+			const auto move = ReadCallTarget(call);
+			const REL::Relocation<std::uintptr_t> proxy{ RE::VTABLE_bhkCharProxyController[1] };
+			const REL::Relocation<std::uintptr_t> rigidBody{ RE::VTABLE_bhkCharRigidBodyController[0] };
+			if (!move || !IsReplaceable(*move, RELOCATION_ID(36365, 37356)) ||
+				!IsReplaceable(proxy, kGetRigidBodyIndex, RELOCATION_ID(77251, 79137)) ||
+				!IsReplaceable(rigidBody, kGetRigidBodyIndex, RELOCATION_ID(77309, 79189))) {
 				return false;
 			}
 
-			Original = SKSE::GetTrampoline().write_call<5>(target.address(), Thunk);
+			Original = SKSE::GetTrampoline().write_call<5>(call, Thunk);
 			return true;
 		}
 
 		static inline REL::Relocation<decltype(Thunk)> Original;
-	};
 
-	// Whether an entry of a virtual function table is the one that this plugin was written
-	// for. Another mod may have put its own function there first, as Open Animation Replacer does.
-	bool IsReplaceable(const REL::Relocation<std::uintptr_t>& a_vtable, std::size_t a_index, REL::RelocationID a_expected)
-	{
-		const auto entry = reinterpret_cast<const std::uintptr_t*>(a_vtable.address())[a_index];
-		const auto game = REL::Module::get().segment(REL::Segment::textx);
-		return GameCode::IsReplaceable(entry, a_expected.address(), game.address(), game.size());
-	}
+	private:
+		static RE::hkRefPtr<RE::hkpRigidBody> FindDoroNear(const RE::Actor* a_player)
+		{
+			constexpr float kReach = 200.0f;  // farther than both bodies and one step at any speed
+			const auto doro = RE::Actor::LookupByHandle(g_knownDoro.load(std::memory_order_relaxed));
+			if (!IsDoro(doro.get()) || doro->GetPosition().GetDistance(a_player->GetPosition()) > kReach) {
+				return nullptr;
+			}
+
+			const auto* controller = doro->GetCharController();
+			return RE::hkRefPtr<RE::hkpRigidBody>(controller ? GetRigidBody(controller) : nullptr);
+		}
+	};
 
 	// What a movement planner asks an actor to do until its next turn. CommonLibSSE does not
 	// have it. MovementPlannerArbiter clears the weights and the speed before it asks.
@@ -300,6 +353,8 @@ namespace
 						speed *= scale;
 					}
 				}
+				using Directions = RE::Movement::SPEED_DIRECTIONS;
+				_runSpeed.store(a_type.defaultData.speeds[Directions::kForward][RE::Movement::MaxSpeeds::kRun], std::memory_order_relaxed);
 			}
 			return found;
 		}
@@ -311,12 +366,26 @@ namespace
 		{
 			_originalModifyAnimationUpdate(a_actor, a_update);
 			if (IsDoro(a_actor)) {
+				_seconds.store(Seconds() + a_update.deltaTime, std::memory_order_relaxed);
 				const float applied = _applied.load(std::memory_order_relaxed);
 				a_update.deltaTime *= applied;
 				if (WantedScale() != applied && !_applying.exchange(true)) {
 					SKSE::GetTaskInterface()->AddTask([handle = a_actor->GetHandle()] { Apply(handle); });
 				}
 			}
+		}
+
+		// How long Doro has been animated. Passes slower while the game runs in slow motion, and
+		// not at all while it is paused.
+		static double Seconds()
+		{
+			return _seconds.load(std::memory_order_relaxed);
+		}
+
+		// How fast Doro runs with the speeds that the game gave her last, in units per second.
+		static float RunSpeed()
+		{
+			return _runSpeed.load(std::memory_order_relaxed);
 		}
 
 		// Returns false without touching the game when what it replaces is not there.
@@ -344,12 +413,6 @@ namespace
 		using Clock = std::chrono::steady_clock;
 		static constexpr auto kValidFor = std::chrono::milliseconds(250);
 
-		static std::optional<std::uintptr_t> ReadCallTarget(std::uintptr_t a_call)
-		{
-			constexpr std::size_t kCallSize = 5;
-			return GameCode::ReadCallTarget(a_call, { reinterpret_cast<const std::uint8_t*>(a_call), kCallSize });
-		}
-
 		static float WantedScale()
 		{
 			const bool valid = Clock::now().time_since_epoch().count() < _until.load(std::memory_order_relaxed);
@@ -375,6 +438,8 @@ namespace
 		static inline std::atomic<Clock::rep> _until = 0;
 		static inline std::atomic<float> _applied = 1.0f;  // to the speeds that Doro has now
 		static inline std::atomic_bool _applying = false;
+		static inline std::atomic<double> _seconds = 0.0;
+		static inline std::atomic<float> _runSpeed = 243.0f;  // as usual, until the game gives her another
 	};
 	static_assert(CatchUpHook::ScaleAt(120.0f) == 1.0f);                                             // FollowCatchUpRadius in DoroFollowerController
 	static_assert(243.0f * CatchUpHook::ScaleAt(CatchUpHook::kFullSpeedDistance) > 550.0f);  // the fastest player sprint measured
@@ -460,7 +525,7 @@ namespace
 
 		static void Plan(Planner* a_planner, const void* a_step, PlannedMovement* a_plan)
 		{
-			const auto* actor = skyrim_cast<RE::Actor*>(a_planner->Owner());
+			auto* actor = skyrim_cast<RE::Actor*>(a_planner->Owner());
 			const bool isDoro = IsDoro(actor);
 			if (isDoro) {
 				const std::scoped_lock lock(_undeliveredLock);
@@ -472,10 +537,16 @@ namespace
 
 			_originalPlan(a_planner, a_step, a_plan);
 
-			if (isDoro && a_plan->speed > 0.0f) {
-				a_plan->facing.z = a_plan->direction.z;
-				if (const auto target = a_planner->request.target.get()) {
-					CatchUpHook::Follow(actor->GetPosition().GetDistance(target->GetPosition()));
+			if (isDoro) {
+				const auto target = a_planner->request.target.get();
+				const bool walks = target && a_plan->speed > 0.0f;
+				const auto away = walks ? target->GetPosition() - actor->GetPosition() : RE::NiPoint3{};
+				if (walks) {
+					a_plan->facing.z = a_plan->direction.z;
+					CatchUpHook::Follow(away.Length());
+				}
+				if (GetsNowhere(*actor, walks && ShouldAdvance(*actor, *a_plan, a_planner->request, away))) {
+					SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle()] { TellScripts(handle); });
 				}
 			}
 		}
@@ -527,11 +598,54 @@ namespace
 		}
 
 	private:
+		// Whether a step should bring Doro closer. Not while she still turns to the way she is
+		// to go, nor when she stands right below a target that is higher up. Inside the
+		// catch-up radius she is close enough even if she cannot come closer.
+		static bool ShouldAdvance(const RE::Actor& a_doro, const PlannedMovement& a_plan, const FollowRequest& a_request,
+			const RE::NiPoint3& a_away)
+		{
+			constexpr float kFacesTheWay = 0.8f;  // radians
+			const float turn = std::remainder(a_plan.direction.z - a_doro.GetAngleZ(), 2.0f * std::numbers::pi_v<float>);
+			return std::abs(turn) <= kFacesTheWay && a_away.Length() > a_request.catchUpRadius &&
+			       std::hypot(a_away.x, a_away.y) > a_request.followRadius;
+		}
+
+		static bool GetsNowhere(const RE::Actor& a_doro, bool a_advances)
+		{
+			const auto place = a_doro.GetPosition();
+			const std::scoped_lock lock(_stallWatchLock);
+			return _stallWatch.Step(CatchUpHook::Seconds(), { place.x, place.y, place.z }, a_advances, CatchUpHook::RunSpeed());
+		}
+
+		// The plugin only sees that Doro is blocked. DoroFollowerController decides what she does
+		// about it. Runs on the main thread.
+		static void TellScripts(const RE::ActorHandle& a_doro)
+		{
+			const auto doro = a_doro.get();
+			auto* policy = g_scripts ? g_scripts->GetObjectHandlePolicy() : nullptr;
+			if (doro && policy) {
+				const auto handle = policy->GetHandleForObject(static_cast<RE::VMTypeID>(RE::Actor::FORMTYPE), doro.get());
+				RE::BSScript::ZeroFunctionArguments arguments;
+				g_scripts->SendEvent(handle, "OnDoroBlocked", &arguments);
+			}
+		}
+
 		static inline REL::Relocation<decltype(KeepOffset)> _originalKeepOffset;
 		static inline REL::Relocation<decltype(Plan)> _originalPlan;
 		static inline std::mutex _undeliveredLock;
 		static inline std::optional<FollowRequest> _undelivered;
+		static inline std::mutex _stallWatchLock;
+		static inline StallWatch _stallWatch;
 	};
+
+	// The clock that the game times its actors by, in seconds. It gets the length of every frame
+	// in which they move: less while a shout or a killing blow slows time down, nothing while
+	// the game is paused. It starts at 0 with the game, and over again after 100000 seconds.
+	float GetGameSeconds(RE::StaticFunctionTag*)
+	{
+		static const REL::Relocation<float*> seconds{ RELOCATION_ID(517949, 404474) };
+		return *seconds;
+	}
 
 	// A global native bool function whose first argument is an actor. CommonLibSSE's own
 	// version looks for the script VM at a fixed place in SkyrimVM, which moved in 1.7.104:
@@ -604,6 +718,8 @@ namespace
 			"SetCharacterCollisionDisabled"sv, actorType->GetRawType(), SetCharacterCollisionDisabled));
 		a_vm->BindNativeMethod(new ActorFunction<>(
 			"LiftFootIkHeightLimit"sv, actorType->GetRawType(), LiftFootIkHeightLimit));
+		a_vm->BindNativeMethod(new RE::NativeFunction("GetGameSeconds"sv, "DoroCollision"sv, GetGameSeconds));
+		g_scripts = a_vm;
 		SKSE::log::info("DoroCollision: Papyrus functions registered.");
 		return true;
 	}
@@ -662,7 +778,7 @@ namespace
 				g_doroBase->GetFormID());
 		} else {
 			SKSE::log::critical(
-				"DoroCollision: the player movement call was not found in this game version; movement hook was not installed.");
+				"DoroCollision: the player movement code is different in this game version; movement hook was not installed.");
 		}
 
 		const bool follows = KeepOffsetHook::Install();
@@ -682,10 +798,10 @@ namespace
 
 		// The follow hook is what tells the speed hook how far away Doro is.
 		if (follows && CatchUpHook::Install()) {
-			SKSE::log::info("DoroCollision: Doro runs faster while the actor it follows is far away.");
+			SKSE::log::info("DoroCollision: Doro runs faster while the actor it follows is far away, and its scripts are told when it is blocked.");
 		} else {
 			SKSE::log::critical(
-				"DoroCollision: the follow code or the movement speed code is different in this game version; Doro stays slower than the player.");
+				"DoroCollision: the follow code or the movement speed code is different in this game version; Doro stays slower than the player and takes longer to notice that it is blocked.");
 		}
 	}
 }

@@ -778,6 +778,30 @@ Event OnCombatStateChanged(Actor akTarget, int aeCombatState)
     endif
 EndEvent
 
+Event OnDoroBlocked()
+    {DoroCollision.dll이 보낸다. 따라오던 도로롱이 바위나 벽에 막혀 제자리에서 달리고 있다.}
+    if !ResolveLegacyState(false)
+        StopTicking()
+        return
+    endif
+
+    DoroAutoTeleport teleportModule = GetTeleportModule()
+    if teleportModule == None || !IsFollowing()
+        return
+    endif
+
+    bool startedDetour = teleportModule.HandleBlocked()
+    if !IsFollowing()
+        ; 그 사이에 대기나 해산 명령이 끼어들었다. 명령대로 되돌린다.
+        ApplyCurrentMode()
+    elseif startedDetour
+        ; 검사가 스스로 길 찾기를 시작했을 때처럼, 한 간격 뒤에 길을 잘 찾아오는지 본다.
+        float now = Utility.GetCurrentRealTime()
+        TeleportDueTime = now + teleportModule.GetCheckInterval()
+        ScheduleNextTick(now)
+    endif
+EndEvent
+
 Event OnPackageStart(Package akNewPackage)
     {대기 명령보다 늦게 제자리 패키지로 바뀌었을 때 StayHere를 마무리한다.
      1.3.0은 기다리게 할 때 몸을 묶었고, 그 상태로 저장한 세이브를 불러와도 OnLoad는 오지 않는다.

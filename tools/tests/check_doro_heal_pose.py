@@ -118,6 +118,7 @@ class World:
     def ApplyCurrentMode(self): self.controller["ApplyCurrentMode"]()
     def SetCharacterCollisionDisabled(self, actor, disabled): return True
     def LiftFootIkHeightLimit(self, actor): return True
+    def GetGameSeconds(self): return self.real
     def Is3DLoaded(self): return True
     def IsSwimming(self): return self.swimming
     def GetCombatState(self): return 0
@@ -314,7 +315,8 @@ def teleport_leaves_healer_alone() -> None:
         world.GetPositionZ = lambda: 0.0
         module = load_script("DoroAutoTeleport.psc", {
             "Self": doro, "Game": world, "Utility": world, "Math": type("Math", (), {"abs": staticmethod(abs), "sqrt": staticmethod(sqrt)}),
-            "DoroCollision": type("Native", (), {"SetCharacterCollisionDisabled": staticmethod(lambda *_: True)}),
+            "DoroCollision": type("Native", (), {
+                "SetCharacterCollisionDisabled": staticmethod(lambda *_: True), "GetGameSeconds": world.GetCurrentRealTime}),
         })
         module.update(DoroActiveFaction=ACTIVE, DoroWaitFaction=WAIT)
         for _ in range(10):
