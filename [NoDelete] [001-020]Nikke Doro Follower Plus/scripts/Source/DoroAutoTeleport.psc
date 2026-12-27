@@ -61,14 +61,15 @@ float LastY = 0.0
 float LastPositionTime = 0.0 ; DoroCollision.GetGameSeconds()
 
 ; 멈춰 있는 것으로 보인다. 대기 동작을 막 끝내고 출발하던 참일 수 있어 잠시 뒤에 다시 보고 정한다.
-; 길을 찾기 시작했을 때도 켠다. 출발하는 것을 볼 때까지 자주 본다.
+; 길을 찾기 시작했을 때와 길을 가다 멈췄을 때도 켠다. 멈춘 자리를 벗어나는 것을 보면 끈다.
 bool LooksStuck = false
 
-; 자주 보는 동안 처음 멈춘 자리에서 벗어난 거리와, 지난번보다 더 벗어났는지. 아주 천천히 나서는 도로롱을 알아본다.
+; 자주 보는 동안 처음 멈춘 자리에서 가장 멀리 벗어난 거리와, 이번에 더 멀리 갔는지. 아주 천천히 나서는 도로롱을 알아본다.
 float CreptDistance = 0.0
 bool IsCreepingAway = false
 
-; 곧장 오다 막혀서 길을 찾아오는 동안 센 값. 0이면 평소처럼 곧장 따라온다. 한 번 멈춰 있을 때마다 4씩 는다.
+; 곧장 오다 막혀서 길을 찾아오는 동안 살펴본 횟수. 0이면 평소처럼 곧장 따라온다.
+; 그동안 같은 자리에 잇달아 멈춰 있던 횟수는 StuckCheckCount에, 지난번 거리는 LastApproachDistance에 적는다.
 int DetourCount = 0
 
 ; 길을 찾기 시작할 때 플레이어가 서 있던 자리와, 그 자리로 이미 순간이동했는지, 바로 아래에서 올라갈 길을 이미 찾아봤는지
@@ -112,15 +113,12 @@ EndFunction
 float Function GetCheckInterval()
     {DoroFollowerController가 다음 거리 검사 시점을 잡을 때 사용한다.
      0이나 음수로 잘못 설정되어도 공용 타이머가 폭주하지 않도록 클램프한다.}
-    if LooksStuck || (RescuedToGoal && !HasLastPosition)
-        ; 멈춘 것으로 보이거나 방금 순간이동했다. 정말 막혔는지, 곁에 섰는지 곧 다시 본다.
+    if LooksStuck || DetourCount > 0 || (RescuedToGoal && !HasLastPosition)
+        ; 멈춘 것으로 보이거나, 길을 찾아오거나, 방금 순간이동했다. 정말 막혔는지, 가다가 또 걸렸는지, 곁에 섰는지 곧 다시 본다.
         return ClampFloat(CheckInterval * 0.3, 0.5, 30.0)
     elseif IsCombatActive()
         return ClampFloat(CombatCheckInterval, 0.5, 30.0)
-    elseif DetourCount == 4
-        ; 길을 찾아 막 출발한 것을 보았다. 다음 검사는 길을 찾기 시작한 때부터 한 간격이 되는 때에 한다.
-        return ClampFloat(CheckInterval * 0.7, 0.5, 30.0)
-    elseif HasLastPosition && DetourCount == 0 && StuckCheckCount == 0
+    elseif HasLastPosition && StuckCheckCount == 0
         ; 곧장 따라오는 중이다. 막혔으면 오래 벽에 대고 뛰지 않도록 빨리 알아챈다.
         ; 순간이동할지 세는 동안에는 줄이지 않는다. 잠깐 멈춰도 순간이동하게 된다.
         return ClampFloat(CheckInterval * 0.5, 0.5, 30.0)
@@ -322,7 +320,8 @@ EndFunction
 bool Function HasStoodStill()
     {지난 검사 뒤로 거의 움직이지 않았는지 확인하고 지금 자리를 적어 둔다.
      거리로는 알 수 없다. 달리는 플레이어를 잘 따라올 때도 거리는 일정하다.
-     킁킁거리기처럼 동작이 몸을 움직이는 동안에는 막힌 것이 아니라 잠시 멈춘 것이다.}
+     킁킁거리기처럼 동작이 몸을 움직이는 동안에는 막힌 것이 아니라 잠시 멈춘 것이다.
+     다만 길이 없어 선 도로롱도 그 자리에서 같은 동작을 한다.}
     float hereX = Self.GetPositionX()
     float hereY = Self.GetPositionY()
     float moved = Math.sqrt((hereX - LastX) * (hereX - LastX) + (hereY - LastY) * (hereY - LastY))
@@ -332,11 +331,17 @@ bool Function HasStoodStill()
         ; 자주 보는 동안에는 처음 멈춘 자리와 견준다. 천천히 출발하는 것도 알아볼 수 있다.
         LastPositionTime = DoroCollision.GetGameSeconds()
         IsCreepingAway = moved >= CreptDistance + GetApproachProgressDistance() * 0.5
-        CreptDistance = moved
+        if IsCreepingAway
+            CreptDistance = moved
+        endif
     else
         RememberPosition(hereX, hereY)
     endif
-    return still && !Self.GetAnimationVariableBool("bAnimationDriven")
+    if !still || !Self.GetAnimationVariableBool("bAnimationDriven")
+        return still
+    endif
+    ; 길을 찾는 중에 이미 멈춘 것을 봤거나 나설 틈이 지났으면 동작을 하고 있어도 멈춰 있는 것이다.
+    return DetourCount > 0 && (StuckCheckCount > 0 || DetourCount > GetStuckCheckLimit())
 EndFunction
 
 Function TakeDetour()
@@ -375,7 +380,7 @@ Function StartDetour(Actor player)
     RememberPosition(Self.GetPositionX(), Self.GetPositionY())
     ForgetApproachProgress()
     LooksStuck = true
-    DetourCount = 4 ; 지금까지 한 번 멈춰 있었다
+    DetourCount = 1
     TakeDetour()
     AimAt(player)
 EndFunction
@@ -407,38 +412,43 @@ bool Function HandleBlocked()
 EndFunction
 
 Function ContinueDetour(Actor player, float dist, bool still, bool isBelow)
-    {길을 찾아오게 두다가 StuckCheckLimit번 멈춰 있었거나, 너무 오래 헤맸거나, 먼 길로 너무 멀어졌으면 순간이동한다.
-     걷고 있을 때는 천천히 센다. 전투 중에는 검사가 잦으므로 더 천천히 세어야 돌아올 틈이 있다.
-     갈 길이 없으면 아예 출발하지 않는다. 그때는 자주 보고 빨리 끝낸다.}
-    if LooksStuck && !still
-        ; 출발했다. 이제부터 평소 간격으로 보면서 처음부터 센다.
-        LooksStuck = false
-        DetourCount = 4
+    {길을 찾아오게 두다가 같은 자리에 StuckCheckLimit번 잇달아 멈춰 있었거나, 너무 오래 헤맸거나, 먼 길로 너무
+     멀어졌으면 순간이동한다. 가다가 다시 걸려도 대개 1~3초 만에 스스로 빠져나오므로 한두 번 멈춘 것은 기다린다.}
+    bool gotAway = LooksStuck && !still
+    float lastDistance = LastApproachDistance
+    LooksStuck = still
+    LastApproachDistance = dist
+    DetourCount += 1
+    if gotAway || IsCreepingAway
+        ; 출발했거나, 걸린 자리에서 조금씩이라도 벗어나고 있다.
+        StuckCheckCount = 0
+    elseif still
+        StuckCheckCount += 1
+    endif
+
+    if gotAway
         TakeDetour()
         return
     endif
 
     bool playerStayed = IsAtGoal(player)
-    if LooksStuck && !playerStayed
-        ; 플레이어가 그 사이에 옮겨 갔다. 새 자리로는 길이 있을 수 있다.
-        DetourCount += 1
+    int patience = GetStuckCheckLimit()
+    if still && !playerStayed
+        ; 플레이어가 그 사이에 옮겨 갔다. 새 자리로는 길이 있을 수 있어 나설 틈을 한 번 더 준다.
         AimAt(player)
-    elseif LooksStuck
-        DetourCount += 3
-    elseif still
-        DetourCount += 4
-    elseif IsCombatActive()
-        DetourCount += 1
-    else
-        DetourCount += 2
+        patience += 1
     endif
 
-    ; 좁은 곳에서는 늦게, 천천히 나서기도 한다. 조금씩이라도 벗어나고 있으면 조금 더 기다린다.
-    bool gaveUp = DetourCount >= GetStuckCheckLimit() * 4 && !IsCreepingAway
-    ; 울타리 끝까지 돌아가는 것처럼 먼 길이다. 끝까지 걷게 두는 것보다 순간이동이 빠르다.
-    bool wentFar = dist > GetCombatTeleportDistance()
+    ; 다가오고 있으면 멀거나 오래 걸려도 기다린다.
+    bool isNearing = playerStayed && dist <= lastDistance - GetApproachProgressDistance()
+    bool gaveUp = StuckCheckCount >= patience || (DetourCount >= GetStuckCheckLimit() * 5 && !isNearing)
+    ; 나서자마자는 멀어도 기다린다. 모퉁이를 돌고 나면 다가온다. 그 전에 곧장 따라가게 하면 같은 벽에 또 걸린다.
+    bool hadTime = DetourCount > GetStuckCheckLimit()
+    ; 울타리 끝까지 돌아가는 것처럼 먼 길이다. 끝까지 걷게 두는 것보다 순간이동이 빠르다. 모퉁이를 도는 참일 수 있어 두 번 본다.
+    float farDistance = GetCombatTeleportDistance()
+    bool wentFar = hadTime && !isNearing && dist > farDistance && lastDistance > farDistance
     bool chasing = !still && !playerStayed
-    if chasing && (gaveUp || dist >= GetStuckTeleportDistance())
+    if chasing && (gaveUp || (hadTime && dist >= GetStuckTeleportDistance()))
         ; 막힌 곳은 벗어났고 플레이어가 달아나는 중이다. 더 빠른 평소 따라가기로 돌아간다.
         ResetApproachTracking()
         ApproachPlayer(player)
