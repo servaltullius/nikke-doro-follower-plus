@@ -4,6 +4,10 @@
 
 Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다. 전용 추종·대기·해산 상태, 소지품 및 보관함 대화, 수동 전투를 유발하지 않는 passive 동작, 자동 회복과 뒤처짐 복구를 제공합니다.
 
+[![유튜브에서 도로롱 소개 영상 보기](https://img.youtube.com/vi/XkRuS6vTmRM/maxresdefault.jpg)](https://youtu.be/XkRuS6vTmRM)
+
+그림을 누르면 유튜브에서 57초 소개 영상이 열립니다.
+
 ## 주요 기능
 
 - 도로롱 전용 동행·대기·재동행·해산 대화
