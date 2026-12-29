@@ -3,6 +3,8 @@
   "description": "치유하는 도로롱이 허리에 손을 얹고 섭니다.",
   "priority": 2000003,
   "interruptible": true,
+  "hasCustomBlendTimeOnInterrupt": true,
+  "blendTimeOnInterrupt": 0.5,
   "conditions": [
     {
       "condition": "IsActorBase",

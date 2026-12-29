@@ -3,6 +3,8 @@
   "description": "도로롱의 기본 동작입니다.",
   "priority": 2000000,
   "interruptible": true,
+  "hasCustomBlendTimeOnInterrupt": true,
+  "blendTimeOnInterrupt": 0.5,
   "conditions": [
     {
       "condition": "IsActorBase",

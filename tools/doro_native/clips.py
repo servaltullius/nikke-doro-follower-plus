@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from formats import SourceClip
+from relax import SkinRelaxer
 from rig import (
     HEAD_BONES,
     Rig,
@@ -33,6 +34,30 @@ CHEST_SWAY = np.radians(6)  # 상체가 그보다 더 기우는 각도
 CHEST_DELAY = 1 / 6  # 상체가 늦게 따라오는 정도 (한 번 쉬는 시간의 비율)
 # 제자리에서 한 번 뛰는 시간.
 HOP_SECONDS = 0.5
+# 원본에서 고른 자세를 이을 때 앞뒤로 이 시간만큼 평균해 빠르기를 둥글린다.
+EASE_SECONDS = 0.07
+# 뛰어내린 뒤 다리를 굽혀 무게를 받는 시간.
+LANDING_SECONDS = 0.36
+# 상체의 살이 접히거나 늘어나는 원본 동작. 네발 몸을 일으켜 세워 가슴과 어깨가 찌그러지므로 살을 편 자세로 바꾼다.
+CREASED_SOURCES = {"Evade"}
+
+
+@dataclass(frozen=True)
+class Span:
+    """클립의 start~end초에 원본의 first~last초를 보여 준다. 앞 구간과 떨어져 있으면 두 자세를 이어 준다."""
+
+    start: float
+    end: float
+    first: float
+    last: float
+    # 앞 구간에서 넘어오는 동안 뛰어오르는 높이
+    leap: float = 0.0
+    # 뛰어내린 뒤 앞 구간의 끝 자세로 되돌아가는 정도 (0이면 그대로 선다)
+    landing: float = 0.0
+    # 두 발 사이를 축으로 자세를 돌리는 각 (도, 몸의 오른쪽이 +)
+    turn: float = 0.0
+    # 클립이 더 길면 이 구간을 늘려 맞춘다. 숨을 쉬며 머문다.
+    stays: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,8 +73,8 @@ class Native:
     repeats: float = 1
     # 1초에 저장하는 프레임 수. 발을 빠르게 구르는 동작을 30으로 줄이면 착지가 뭉개져 몸이 뜬다.
     frame_rate: int = FRAME_RATE
-    # 원본에서 자세를 유지하는 구간(초). 길이가 남으면 여기만 늘린다.
-    hold: tuple[float, float] | None = None
+    # 원본에서 골라 쓰는 구간들. 클립이 이보다 길면 stays인 구간을 늘리고, 짧으면 전체를 고르게 줄인다.
+    spans: tuple[Span, ...] = ()
     # 몸이 옆으로 벗어날 수 있는 최대 거리. 판정과 충돌은 제자리에 있으므로 크게 뛰는 동작은 줄인다.
     sidestep: float | None = None
     # 원본의 이 순간(초)에 멈춰 숨을 쉰다. 발목 아래는 그대로라 디딘 발이 미끄러지지 않는다.
@@ -68,11 +93,26 @@ class Retargeted:
 
 
 IDLE = Native("Idle", duration=3.1, loop=True)
-RUN = Native("Move_Quadrupedal", duration=0.7, loop=True)
+# 발이 땅에 닿는 순간이 1/30초보다 짧다. 초당 30장으로 저장하면 그 순간이 빠져 발이 떠 보인다.
+RUN = Native("Move_Quadrupedal", duration=0.7, frame_rate=60, loop=True)
 # 속보는 초당 약 170으로 움직인다. 디딘 발이 그 속도로 뒤로 가도록 박자와 보폭을 줄인다.
 TROT = Native("Move_Quadrupedal", duration=1.0, stride=0.65, loop=True)
-# 원본은 좌우로 80유닛 넘게 뛴다. 제자리에서 놀라는 정도로 줄인다.
-STARTLE = Native("Evade", hold=(0.66, 0.92), sidestep=16)
+# 원본은 전투 중에 피하는 동작이다. 몸을 길게 늘인 잔상 자세로 좌우 80유닛을 오가고, 한두 프레임 만에 다음
+# 자세로 바뀐다. 대기 중에 그대로 틀면 동작이 끊긴 것처럼 보이고, 느리게 틀면 몸이 고무처럼 늘어난다.
+# 잔상을 건너뛰고 웅크린 자세에서 두 발로 서는 자세로 곧바로 뛴다.
+STARTLE = Native(
+    "Evade",
+    spans=(
+        Span(0.00, 0.05, 0.00, 0.03),
+        # 웅크린다. 원본은 옆으로 피하느라 등을 보일 만큼 돌아 있어 앞쪽으로 되돌린다.
+        Span(0.28, 0.42, 0.25, 0.28, turn=58),
+        # 뛰어올라 두 발로 서고, 무릎을 굽혔다 편다
+        Span(0.64, 0.84, 0.61, 0.67, leap=14, landing=0.4),
+        Span(0.84, 1.04, 0.67, 0.95, stays=True),  # 허리와 머리 뒤에 손을 얹고 머문다
+        Span(1.04, 1.44, 0.95, 1.05),  # 네발로 내려온다
+    ),
+    sidestep=6,
+)
 WALK = Retargeted(loop=True)
 ATTACK = Retargeted()
 
@@ -181,6 +221,7 @@ class ClipBuilder:
         self.rig = rig
         self.sources = sources
         self.vanilla = vanilla
+        self.relaxer = SkinRelaxer(rig)
         self.head_points = rig.points_of(HEAD_BONES)
         self.chest = self._with_children("SpineUpperSpine")
         self.ankles = [rig.bone_names.index(f"{side}LegAnkle") for side in "LR"]
@@ -225,28 +266,19 @@ class ClipBuilder:
     def _native_world(self, recipe: Native, duration: float) -> np.ndarray:
         clip = self.sources[recipe.source]
         times = np.linspace(0, duration, round(duration * recipe.frame_rate) + 1)
-        extra = duration - clip.duration
+        if recipe.spans:
+            return self._join_spans(recipe, times)
         if recipe.pose is not None:
             source_times = np.full_like(times, recipe.pose)
-        elif recipe.hold and extra > 0:
-            start, end = recipe.hold
-            source_times = np.interp(
-                times,
-                [0, start, end + extra, duration],
-                [0, start, end, clip.duration],
-            )
         else:
             phase = times / duration * recipe.repeats
             whole = float(recipe.repeats).is_integer()
             source_times = np.where(whole & (phase == recipe.repeats), 1, phase % 1) * clip.duration
-        frames = (source_times * clip.fps).clip(0, len(clip.translations) - 1)
-        world = self.rig.world_from_deltas(self.rig.clip_deltas(clip, frames))
+        world = self._source_world(recipe, source_times)
         if recipe.stride != 1:
             world = self._scale_stride(world, recipe.stride)
-        if recipe.sidestep:
-            side = world[:, self.rig.bone_names.index("Pelvis"), 0, 3]
-            shift = recipe.sidestep * np.tanh(side / recipe.sidestep) - side
-            world[:, 1:, 0, 3] += shift[:, None]  # 0번은 제자리에 두는 뿌리
+        if recipe.source in CREASED_SOURCES:
+            world = self.relaxer.relax(world)
         if recipe.pose is not None and not recipe.hop:
             world = self._breathe(world, times)
         if recipe.hop:
@@ -254,13 +286,103 @@ class ClipBuilder:
             world[:, 1:, 2, 3] += (recipe.hop * 4 * phase * (1 - phase))[:, None]
         return world
 
-    def _breathe(self, world: np.ndarray, times: np.ndarray) -> np.ndarray:
+    def _source_world(self, recipe: Native, source_times: np.ndarray) -> np.ndarray:
+        clip = self.sources[recipe.source]
+        frames = (source_times * clip.fps).clip(0, len(clip.translations) - 1)
+        world = self.rig.world_from_deltas(self.rig.clip_deltas(clip, frames))
+        if recipe.sidestep:
+            side = world[:, self.rig.bone_names.index("Pelvis"), 0, 3]
+            shift = recipe.sidestep * np.tanh(side / recipe.sidestep) - side
+            world[:, 1:, 0, 3] += shift[:, None]  # 0번은 제자리에 두는 뿌리
+        return world
+
+    def _join_spans(self, recipe: Native, times: np.ndarray) -> np.ndarray:
+        """원본에서 고른 구간들을 클립 길이에 맞춰 놓고, 사이가 뜬 곳은 두 자세를 이어 준다."""
+        spans = recipe.spans
+        start, end = np.array([(span.start, span.end) for span in spans]).T
+        stay = next(index for index, span in enumerate(spans) if span.stays)
+        extra = times[-1] - end[-1]
+        if extra < 0:
+            start, end = start * times[-1] / end[-1], end * times[-1] / end[-1]
+        else:
+            end[stay:] += extra
+            start[stay + 1 :] += extra
+        # 구간의 양 끝을 차례로 늘어놓는다. 짝수에서 홀수까지가 구간이고, 홀수에서 짝수까지가 이어 주는 곳이다.
+        marks = np.stack([start, end], axis=1).ravel()
+        shown = np.array([(span.first, span.last) for span in spans]).ravel()
+        turned = np.repeat([span.turn for span in spans], 2)
+
+        def pose(at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            at = at.clip(0, times[-1])
+            index = (np.searchsorted(marks, at, side="right") - 1).clip(0, len(marks) - 2)
+            ratio = (at - marks[index]) / (marks[index + 1] - marks[index]).clip(1e-6)
+            bridging = index % 2 == 1
+            before = np.where(bridging, shown[index], np.interp(at, marks, shown))
+            after = np.where(bridging, shown[index + 1], before)
+            mixed = self._mix(
+                self._turned_pose(recipe, before, turned[index]),
+                self._turned_pose(recipe, after, turned[index + bridging]),
+                ratio[:, None, None],
+            )
+            for number, span in enumerate(spans):
+                if span.landing:
+                    since = ((at - start[number]) / LANDING_SECONDS).clip(0, 1)
+                    bend = span.landing * np.sin(np.pi * since**0.6) ** 2  # 빨리 굽히고 천천히 편다
+                    crouch = spans[number - 1]
+                    mixed = self._mix(
+                        mixed,
+                        self._turned_pose(
+                            recipe, np.full_like(at, crouch.last), np.full_like(at, crouch.turn)
+                        ),
+                        bend[:, None, None],
+                    )
+            return mixed
+
+        offsets = np.linspace(-EASE_SECONDS, EASE_SECONDS, 15)
+        weights = np.cos(offsets / EASE_SECONDS * np.pi / 2) ** 2
+        middle = pose(times)[1]
+        translations, rotations = 0.0, 0.0
+        for offset, weight in zip(offsets, weights / weights.sum()):
+            moved, rotated = pose(times + offset)
+            rotated = np.where((rotated * middle).sum(-1, keepdims=True) < 0, -rotated, rotated)
+            translations = translations + weight * moved
+            rotations = rotations + weight * rotated
+        world = self.relaxer.relax(self.rig.world_from_local(translations, rotations))
+
+        for index, span in enumerate(spans):
+            if span.leap:
+                rise = ((times - end[index - 1]) / (start[index] - end[index - 1])).clip(0, 1)
+                world[:, 1:, 2, 3] += (span.leap * 4 * rise * (1 - rise))[:, None]
+        # 머무는 동안 좌우로 한 번 살랑인다. 짧게 머물면 그만큼 작게 움직이고, 처음과 끝에서는 움직이지 않는다.
+        length = end[stay] - start[stay]
+        staying = ((times - start[stay]) / length).clip(0, 1)
+        edge = (4 * np.minimum(staying, 1 - staying)).clip(0, 1)
+        strength = edge * edge * (3 - 2 * edge) * min(1, length)
+        return self._breathe(world, staying * BREATH_SECONDS, strength)
+
+    def _turned_pose(self, recipe: Native, source_times: np.ndarray, degrees: np.ndarray):
+        world = self._source_world(recipe, source_times)
+        ankles = world[:, self.ankles][..., :3, 3].mean(axis=1)
+        everything = list(range(1, len(self.rig.bone_names)))  # 0번은 제자리에 두는 뿌리
+        _turn(world, everything, ankles, _rotation("z", -np.radians(degrees)))
+        return self.rig.local_from_world(world)
+
+    @staticmethod
+    def _mix(first, second, ratio) -> tuple[np.ndarray, np.ndarray]:
+        """두 자세를 뼈마다 섞는다. ratio가 0이면 first다."""
+        (first_t, first_q), (second_t, second_q) = first, second
+        first_q = np.where((second_q * first_q).sum(-1, keepdims=True) < 0, -first_q, first_q)
+        return first_t + ratio * (second_t - first_t), first_q + ratio * (second_q - first_q)
+
+    def _breathe(
+        self, world: np.ndarray, times: np.ndarray, strength: np.ndarray | float = 1.0
+    ) -> np.ndarray:
         """발은 디딘 채 온몸을 좌우로 살랑이며 숨을 쉰다.
         가슴 위는 통째로 움직인다. 팔과 머리가 함께 움직여 머리에 댄 손이 떨어지지 않는다."""
         cycle = times / BREATH_SECONDS
-        inhale = (1 - np.cos(2 * np.pi * cycle)) / 2
-        body_sway = BODY_SWAY * np.sin(2 * np.pi * cycle)
-        chest_sway = CHEST_SWAY * np.sin(2 * np.pi * (cycle - CHEST_DELAY))
+        inhale = strength * (1 - np.cos(2 * np.pi * cycle)) / 2
+        body_sway = strength * BODY_SWAY * np.sin(2 * np.pi * cycle)
+        chest_sway = strength * CHEST_SWAY * np.sin(2 * np.pi * (cycle - CHEST_DELAY))
 
         breathing = world.copy()
         ankles = world[:, self.ankles][..., :3, 3].mean(axis=1)
@@ -275,11 +397,9 @@ class ClipBuilder:
 
     def _scale_stride(self, world: np.ndarray, stride: float) -> np.ndarray:
         """대기 자세와 동작을 뼈마다 섞는다."""
-        rest_t, rest_q = self.rig.local_from_world(self.stance)
-        move_t, move_q = self.rig.local_from_world(world)
-        rest_q = np.where((move_q * rest_q).sum(-1, keepdims=True) < 0, -rest_q, rest_q)
+        rest = self.rig.local_from_world(self.stance)
         return self.rig.world_from_local(
-            rest_t + stride * (move_t - rest_t), rest_q + stride * (move_q - rest_q)
+            *self._mix(rest, self.rig.local_from_world(world), stride)
         )
 
     def _retargeted_deltas(self, world: np.ndarray) -> np.ndarray:
@@ -428,11 +548,12 @@ class ClipBuilder:
 
 
 def _rotation(axis: str, angles: np.ndarray) -> np.ndarray:
-    """게임 축을 중심으로 프레임마다 angles만큼 도는 회전. x축은 앞뒤로 젖히고 y축은 옆으로 기울인다."""
+    """게임 축을 중심으로 프레임마다 angles만큼 도는 회전. x축은 앞뒤로 젖히고, y축은 옆으로 기울이고, z축은 몸을 돌린다."""
     c, s, zero, one = np.cos(angles), np.sin(angles), np.zeros_like(angles), np.ones_like(angles)
     rows = {
         "x": [one, zero, zero, zero, c, -s, zero, s, c],
         "y": [c, zero, s, zero, one, zero, -s, zero, c],
+        "z": [c, -s, zero, s, c, zero, zero, zero, one],
     }
     return np.stack(rows[axis], -1).reshape(-1, 3, 3)
 

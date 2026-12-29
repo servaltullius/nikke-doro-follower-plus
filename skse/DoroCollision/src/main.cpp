@@ -19,13 +19,15 @@
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "FootTilt.h"
 #include "GameCode.h"
+#include "Scramble.h"
 #include "StallWatch.h"
 
 using namespace std::literals;
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 1, 3, 5, 0 },
+	.Version = REL::Version{ 1, 3, 6, 0 },
 	.Name = "DoroCollision"sv,
 	.Author = ""sv,
 	.SupportEmail = ""sv,
@@ -37,6 +39,7 @@ SKSEPluginInfo(
 namespace
 {
 	constexpr RE::FormID kDoroLocalFormID = 0x000800;
+	constexpr RE::FormID kPlacedDoroLocalFormID = 0x00081B;
 	constexpr auto kDoroPluginName = "AE_StellarBlade_Doro.esp"sv;
 	constexpr auto kNoCollisionFlag = static_cast<std::uint32_t>(RE::CFilter::Flag::kNoCollision);
 
@@ -50,6 +53,27 @@ namespace
 	// The script VM that SKSE handed over. CommonLibSSE looks for it at an offset that is wrong
 	// on 1.7.104.
 	RE::BSScript::IVirtualMachine* g_scripts = nullptr;
+
+	// The plugin only sees what happens to Doro. DoroFollowerController decides what she does
+	// about it. Runs on the main thread.
+	void TellScripts(RE::Actor* a_doro, const RE::BSFixedString& a_event)
+	{
+		auto* policy = g_scripts ? g_scripts->GetObjectHandlePolicy() : nullptr;
+		if (a_doro && policy) {
+			const auto handle = policy->GetHandleForObject(static_cast<RE::VMTypeID>(RE::Actor::FORMTYPE), a_doro);
+			RE::BSScript::ZeroFunctionArguments arguments;
+			g_scripts->SendEvent(handle, a_event, &arguments);
+		}
+	}
+
+	// The game tells no script but the player's that a save was loaded. Doro's timer lives in
+	// the save, and version 1.1.2 switched it off whenever she was left behind.
+	void TellScriptsGameLoaded()
+	{
+		auto* dataHandler = RE::TESDataHandler::GetSingleton();
+		TellScripts(dataHandler ? dataHandler->LookupForm<RE::Actor>(kPlacedDoroLocalFormID, kDoroPluginName) : nullptr,
+			"OnDoroGameLoaded");
+	}
 
 	// Where BSAnimationGraphManager keeps its update lock: 98 on 1.5.97, A0 on 1.6.1170
 	// and 1.7.104. Waiting on any other address never ends, so it is read from the game
@@ -283,6 +307,124 @@ namespace
 		}
 	};
 
+	// Keeps the game's foot IK from tilting Doro's body further than the body tilts by itself, and
+	// has the body go on when the foot IK stops. FootTilt.h tells why. When she gets nowhere, she
+	// tries another tilt, as Scramble.h tells. The feet are still placed on the ground, and other
+	// actors keep the game's behaviour.
+	struct FootIkHook
+	{
+		// Called once per frame, whether or not Doro is drawn, with the length of the frame.
+		static void OnFrame(const RE::Actor* a_doro, float a_seconds)
+		{
+			auto* controller = _installed ? a_doro->GetCharController() : nullptr;
+			if (!controller) {
+				return;
+			}
+
+			const bool onGround = controller->context.currentState == RE::hkpCharacterStateType::kOnGround;
+			const float reach = onGround ? RE::bhkWorld::GetWorldScaleInverse() * a_seconds : 0.0f;
+			const auto& velocity = controller->outVelocity.quad;
+			const auto place = a_doro->GetPosition();
+			// Indoors she would rear at furniture and walls. In the game that got her nowhere.
+			const auto* cell = a_doro->GetParentCell();
+			const auto held = _scramble.Step(
+				a_seconds,
+				{ place.x, place.y, place.z },
+				velocity[0] * reach,
+				velocity[1] * reach,
+				controller->pitchAngle,
+				cell && !cell->IsInteriorCell());
+			_held.store(held, std::memory_order_relaxed);
+			_tilt.Frame(TiltsItself(*controller), controller->pitchAngle, held);
+		}
+
+		// Returns false without touching the game when its code is not the code that the offsets
+		// were read from. Another mod may have replaced a call before. Its function is then called
+		// in turn, and the game's own code is still there to be checked.
+		static bool Install()
+		{
+			constexpr std::size_t kPlaceSize = 0x630;  // 5B0 on 1.5.97, longer on later versions
+			static constexpr std::array<std::uint8_t, 6> kSettleTilt{ 0x88, 0x8E, 0x1F, 0x03, 0, 0 };              // mov [rsi+31F], cl
+			static constexpr std::array<std::uint8_t, 8> kWritePitch{ 0xF3, 0x0F, 0x11, 0x86, 0x4C, 0x02, 0, 0 };  // movss [rsi+24C], xmm0
+			constexpr std::array<GameCode::Code, 2> kPlaceCode{ kSettleTilt, kWritePitch };
+			const REL::Relocation<std::uintptr_t> place{ RELOCATION_ID(42527, 43690) };
+			if (!GameCode::ContainsAll({ reinterpret_cast<const std::uint8_t*>(place.address()), kPlaceSize }, kPlaceCode)) {
+				return false;
+			}
+
+			// Every call hands over the actor in the same way.
+			constexpr std::array<std::uint8_t, 6> kPassActor{
+				0x75, 0x08,        // jne, over the call
+				0x48, 0x8B, 0xCB,  // mov rcx, rbx
+				0xE8               // call
+			};
+			struct Call
+			{
+				REL::RelocationID function;
+				REL::VariantOffset offset;
+				void (*replace)(std::uintptr_t a_call);
+			};
+			const std::array calls{
+				Call{ RELOCATION_ID(39446, 40522), REL::VariantOffset{ 0x21, 0x21, 0x0 }, Replace<0> },
+				Call{ RELOCATION_ID(40362, 41375), REL::VariantOffset{ 0x77, 0x77, 0x0 }, Replace<1> },
+				Call{ RELOCATION_ID(0, 41447), REL::VariantOffset{ 0x0, 0x80, 0x0 }, Replace<2> }  // not in 1.5.97
+			};
+			const auto count = REL::Module::IsAE() ? calls.size() : calls.size() - 1;
+			for (std::size_t index = 0; index < count; ++index) {
+				const auto call = calls[index].function.address() + calls[index].offset.offset();
+				const GameCode::Code callCode{ reinterpret_cast<const std::uint8_t*>(call + 1 - kPassActor.size()), kPassActor.size() };
+				const auto placed = ReadCallTarget(call);
+				if (!std::ranges::equal(callCode, kPassActor) || !placed || !IsReplaceable(*placed, RELOCATION_ID(42527, 43690))) {
+					return false;
+				}
+			}
+			for (std::size_t index = 0; index < count; ++index) {
+				calls[index].replace(calls[index].function.address() + calls[index].offset.offset());
+			}
+			_installed = true;
+			return true;
+		}
+
+	private:
+		// Whether the body works out its own tilt. The foot IK clears it to do that instead.
+		// Install looks for the instruction that this offset comes from.
+		static std::uint8_t& TiltsItself(RE::bhkCharacterController& a_controller)
+		{
+			constexpr std::size_t kOffset = 0x31F;
+			static_assert(kOffset < sizeof(RE::bhkCharacterController));
+			return reinterpret_cast<std::uint8_t*>(&a_controller)[kOffset];
+		}
+
+		// Another mod may have replaced one of the calls, so each keeps its own function.
+		template <std::size_t Index>
+		static bool PlaceFeet(RE::Actor* a_actor)
+		{
+			auto* controller = IsDoro(a_actor) ? a_actor->GetCharController() : nullptr;
+			if (!controller) {
+				return _original<Index>(a_actor);
+			}
+
+			return _tilt.Place(
+				TiltsItself(*controller),
+				controller->pitchAngle,
+				_held.load(std::memory_order_relaxed),
+				[&]() { return _original<Index>(a_actor); });
+		}
+
+		template <std::size_t Index>
+		static void Replace(std::uintptr_t a_call)
+		{
+			_original<Index> = SKSE::GetTrampoline().write_call<5>(a_call, PlaceFeet<Index>);
+		}
+
+		template <std::size_t Index>
+		static inline REL::Relocation<bool(RE::Actor*)> _original;
+		static inline bool _installed = false;  // set before any actor is animated
+		static inline FootTilt _tilt;
+		static inline Scramble _scramble;
+		static inline std::atomic<std::optional<float>> _held;  // the tilt that _scramble asks for in this frame
+	};
+
 	// What a movement planner asks an actor to do until its next turn. CommonLibSSE does not
 	// have it. MovementPlannerArbiter clears the weights and the speed before it asks.
 	struct PlannedMovement
@@ -366,6 +508,7 @@ namespace
 		{
 			_originalModifyAnimationUpdate(a_actor, a_update);
 			if (IsDoro(a_actor)) {
+				FootIkHook::OnFrame(a_actor, a_update.deltaTime);
 				_seconds.store(Seconds() + a_update.deltaTime, std::memory_order_relaxed);
 				const float applied = _applied.load(std::memory_order_relaxed);
 				a_update.deltaTime *= applied;
@@ -546,7 +689,7 @@ namespace
 					CatchUpHook::Follow(away.Length());
 				}
 				if (GetsNowhere(*actor, walks && ShouldAdvance(*actor, *a_plan, a_planner->request, away))) {
-					SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle()] { TellScripts(handle); });
+					SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle()] { TellScripts(handle.get().get(), "OnDoroBlocked"); });
 				}
 			}
 		}
@@ -615,19 +758,6 @@ namespace
 			const auto place = a_doro.GetPosition();
 			const std::scoped_lock lock(_stallWatchLock);
 			return _stallWatch.Step(CatchUpHook::Seconds(), { place.x, place.y, place.z }, a_advances, CatchUpHook::RunSpeed());
-		}
-
-		// The plugin only sees that Doro is blocked. DoroFollowerController decides what she does
-		// about it. Runs on the main thread.
-		static void TellScripts(const RE::ActorHandle& a_doro)
-		{
-			const auto doro = a_doro.get();
-			auto* policy = g_scripts ? g_scripts->GetObjectHandlePolicy() : nullptr;
-			if (doro && policy) {
-				const auto handle = policy->GetHandleForObject(static_cast<RE::VMTypeID>(RE::Actor::FORMTYPE), doro.get());
-				RE::BSScript::ZeroFunctionArguments arguments;
-				g_scripts->SendEvent(handle, "OnDoroBlocked", &arguments);
-			}
 		}
 
 		static inline REL::Relocation<decltype(KeepOffset)> _originalKeepOffset;
@@ -756,6 +886,14 @@ namespace
 			return;
 		}
 
+		if (a_message->type == Message::kPostLoadGame) {
+			// SKSE sends this after a failed load too. The pointer itself is the result.
+			if (a_message->data) {
+				TellScriptsGameLoaded();
+			}
+			return;
+		}
+
 		if (a_message->type != Message::kDataLoaded) {
 			return;
 		}
@@ -779,6 +917,13 @@ namespace
 		} else {
 			SKSE::log::critical(
 				"DoroCollision: the player movement code is different in this game version; movement hook was not installed.");
+		}
+
+		if (FootIkHook::Install()) {
+			SKSE::log::info("DoroCollision: the foot IK does not tilt Doro further than its body tilts by itself.");
+		} else {
+			SKSE::log::critical(
+				"DoroCollision: the foot IK code is different in this game version; Doro catches on steep rocks more often.");
 		}
 
 		const bool follows = KeepOffsetHook::Install();
@@ -810,7 +955,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	SetupLogging();
-	SKSE::AllocTrampoline(64);
+	SKSE::AllocTrampoline(128);
 
 	g_updateLockOffset = ReadUpdateLockOffset();
 	if (g_updateLockOffset) {

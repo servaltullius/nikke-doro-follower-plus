@@ -58,6 +58,7 @@ MOD_CONFIG = {
     "description": "도로롱이 원본 동작으로 움직이게 합니다. EMBody.nif와 짝이므로 끄지 마세요.",
 }
 PLUGIN = "AE_StellarBlade_Doro.esp"
+POSE_CHANGE_SECONDS = 0.5  # 치유하거나 지쳐서 서 있는 자세가 바뀔 때 두 자세를 섞는 시간
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,9 @@ class Submod:
             "priority": self.priority,
             # 상태가 바뀌면 재생 중인 동작이 끝나기를 기다리지 않고 바로 자세를 바꾼다.
             "interruptible": True,
+            # 네발에서 두 발로 서거나 엎드리는 큰 변화다. OAR의 기본값 0.3초로는 자세가 튀어 보인다.
+            "hasCustomBlendTimeOnInterrupt": True,
+            "blendTimeOnInterrupt": POSE_CHANGE_SECONDS,
             "conditions": conditions,
             "functionsOnActivate": [_block_look(self.stands)],
             # OAR은 동작이 반복될 때마다 위 함수를 다시 부른다. 폴짝 뛰기로 섞이는 동안 앞의 대기 동작이
@@ -136,6 +140,11 @@ MAX_MESH_ERROR = 0.05  # 메시가 가중치를 반정밀도로 저장해 0.03 �
 MAX_SIDE_SHIFT = 40
 # 원본 동작의 저장된 프레임에서 가장 낮은 점의 높이. 이보다 높으면 도로롱이 떠 보인다.
 MAX_LANDING_HEIGHT = 3.0
+# 멈춰 서는 포즈에서 접히거나 늘어난 상체 살의 비율. 원본 자세를 그대로 쓰면 0.18이라 가슴과 어깨가 찌그러져 보인다.
+MAX_CREASED_POSE = 0.14
+# 몸의 겉면이 1초에 움직이는 평균 거리. 달리기가 340이다. 원본의 회피 동작은 한 프레임에 자세가 바뀌어 1,600까지 가고,
+# 그대로 틀면 동작이 끊긴 것처럼 보인다.
+MAX_BODY_SPEED = 550
 
 
 def load_animation_library(pynifly: Path):
@@ -197,9 +206,17 @@ def _build_clip(job: tuple[str, str, Path]) -> dict:
         "error": float(np.linalg.norm(actual - expected, axis=-1).max()),
         "lowest": float(builder.rig.lowest(*track_arrays(written), FLOOR_STEPS).min()),
         "landing": float(actual[..., 2].min()),
+        "speed": float(
+            np.linalg.norm(np.diff(actual, axis=0), axis=-1).mean(axis=1).max()
+            * (len(actual) - 1)
+            / written.duration
+        ),
         "side_shift": float(
             np.abs(actual[..., 0].max(axis=1) + actual[..., 0].min(axis=1)).max() / 2
         ),
+        "creased": builder.relaxer.creased(animation_world(builder.rig, written))
+        if isinstance(recipe, Native) and recipe.pose is not None
+        else 0.0,
         "events": [(a.time, a.text) for a in written.annotations]
         == [(np.float32(a.time), a.text) for a in animation.annotations],
     }
@@ -262,7 +279,7 @@ def _build_into(
             print(
                 f"{report['name']:36s} {'원본' if report['native'] else '바닐라 변환'} "
                 f"{report['duration']:.2f}초, 오차 {report['error']:.3f}, 최저 {report['lowest']:.2f}, "
-                f"옆 이동 {report['side_shift']:.1f}"
+                f"옆 이동 {report['side_shift']:.1f}, 빠르기 {report['speed']:.0f}"
             )
             if report["error"] > MAX_CLIP_ERROR:
                 failures.append(f"{report['name']}: 압축 오차 {report['error']:.3f}")
@@ -272,6 +289,10 @@ def _build_into(
                 failures.append(f"{report['name']}: 바닥에서 {report['landing']:.2f} 떠 있음")
             if report["side_shift"] > MAX_SIDE_SHIFT:
                 failures.append(f"{report['name']}: 옆으로 {report['side_shift']:.1f} 벗어남")
+            if report["speed"] > MAX_BODY_SPEED:
+                failures.append(f"{report['name']}: 자세가 초당 {report['speed']:.0f}으로 튐")
+            if report["creased"] > MAX_CREASED_POSE:
+                failures.append(f"{report['name']}: 접히거나 늘어난 살 {report['creased']:.1%}")
             if not report["events"]:
                 failures.append(f"{report['name']}: 이벤트가 달라졌습니다")
     if failures:

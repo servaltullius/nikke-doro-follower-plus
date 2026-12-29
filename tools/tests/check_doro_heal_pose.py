@@ -42,6 +42,7 @@ ACTIVE, WAIT, CHEER, TIRED, TIRELESS = "동행", "대기", "서기", "지침", "
 KEEP, FREE, HELD, LOOK = "따라가기 걸기", "따라가기 풀기", "묶기", "쳐다보기"
 STAY_PACKAGE = "제자리 패키지"
 FOLLOW_RADIUS = 48  # 평소 이만큼 가까워지면 멈춘다
+OTHERS_RADIUS = 777  # 다른 팔로워 시스템이 건 반경
 TIME_SCALE = 20
 COWARDLY, FOOLHARDY = 0.0, 4.0  # Confidence. 0은 적을 보면 늘 달아나고 4는 달아나지 않는다
 
@@ -109,7 +110,7 @@ class World:
     def sqrt(self, value): return sqrt(value)
     def IsCheering(self): return CHEER in self.factions
     def RefreshFollowMode(self): self.teleport["RefreshFollowMode"]()
-    def EndPoses(self): self.script["EndPoses"]()
+    def EndPoses(self, *resume): self.script["EndPoses"](*resume)
     def ResetApproachTracking(self): self.teleport["ResetApproachTracking"]()
     def ForgetGoal(self): self.teleport["ForgetGoal"]()
     def RunTeleportCheck(self): self.teleport["RunTeleportCheck"]()
@@ -595,6 +596,24 @@ def controller_ends_poses() -> None:
     assert CHEER not in world.factions and world.follow == FOLLOW_RADIUS, "틱을 멈추면서 세워 둔 도로롱을 풀어 주지 않습니다"
 
 
+def leaves_others_follow() -> None:
+    """다른 팔로워 시스템이 데려가면 자세와 우리가 걸어 둔 따라가기를 한 번 거둔다. 그 뒤에 그 시스템이 건 것은 그대로 둔다."""
+    for pose, locked, event in product((None, CHEER, TIRED), (False, True), ("OnUpdate", "OnLoad", "OnCellAttach")):
+        world = World()
+        world.run(60, until=lambda w: pose is None or pose in w.factions)
+        world.controller["ScheduleTick"](1.0)
+        assert world.follow, "따라가던 도로롱이어야 합니다"
+        world.controller["HasManagedHumanFollowerState"] = lambda: True
+        world.locked = locked
+        world.controller[event]()
+        assert not world.factions & {CHEER, TIRED} and world.looking, f"데려간 뒤에도 자세가 남았습니다 {pose, event}"
+        assert world.follow is None, f"데려간 뒤에도 우리가 건 따라가기가 남았습니다 {pose, event}"
+        world.follow = OTHERS_RADIUS
+        for later in ("OnUpdate", "OnLoad", "OnCellAttach", "OnDoroBlocked", "OnDoroGameLoaded"):
+            world.controller[later]()
+        assert (world.follow, world.locked) == (OTHERS_RADIUS, locked), f"다른 시스템의 따라가기를 바꿨습니다 {pose, locked, event}"
+
+
 def limbs_raised_before_healing() -> None:
     body = function_body(
         strip_comments(read_source("DoroFollowerController.psc")), "Event OnUpdate()"
@@ -639,7 +658,7 @@ CHECKS = (
     pose_comes_first, stands_in_place, follows_runner, teleport_leaves_healer_alone, heals_afloat, waits_afloat,
     gets_tired_and_rests, eats_one_snack, tireless_never_rests,
     follows_after_load, stops_cleanly, waiting_does_not_skip_rest, waits_without_package_change, waits_through_late_package, frees_locked_saves, survives_new_session, controller_ends_poses,
-    limbs_raised_before_healing, factions_line_up,
+    leaves_others_follow, limbs_raised_before_healing, factions_line_up,
 )
 
 

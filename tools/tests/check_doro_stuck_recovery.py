@@ -13,7 +13,7 @@ DoroFollowerController.psc와 DoroAutoTeleport.psc를 파이썬으로 옮겨(pap
 9. 대기 동작을 마치고 막 출발한 도로롱은 막힌 것으로 보지 않는다
 10. DLL이 알려 오면 1초 안에 길을 찾기 시작한다. 검사 도중 언제 알려 와도 돌아온다
 11. 시간을 느리게 하는 외침이나 연출 도중에는 그만큼 천천히 판정한다. 검사 사이에 빠르기가 바뀌어도 같다
-12. 다른 팔로워 시스템이 데려간 도로롱은 건드리지 않는다
+12. 다른 팔로워 시스템이 데려간 도로롱은 우리가 건 따라가기만 거두고 건드리지 않는다
 13. 길을 찾아 나섰다가 다시 걸려도 오래 서 있지 않는다. 걸렸다가 스스로 빠져나오거나 다가오고 있으면 끝까지 걸어온다
 DLL의 알림이 있을 때와 없을 때(DLL이 모르는 게임 버전)를 모두 돌린다. 알리는 규칙은 StallWatch.h의 값으로 흉내 낸다.
 그리고 스크립트가 쓰는 액터 값과 거리가 ESP의 길 찾기 패키지와 맞는지 대조한다.
@@ -862,9 +862,9 @@ def answers_a_report_at_once() -> None:
             world.controller["HasManagedHumanFollowerState"] = lambda: True
         else:
             world.command("WaitHere")
-        before = (world.follow, world.package)
+        kept = (None if late == "다른 팔로워" else world.follow, world.package)  # 데려간 도로롱에게서는 우리가 건 따라가기를 거둔다
         world.controller["OnDoroBlocked"]()
-        assert (world.follow, world.package) == before and not world.detours, f"{late} 중에 늦게 도착한 알림을 따랐습니다"
+        assert (world.follow, world.package) == kept and not world.detours, f"{late} 중에 늦게 도착한 알림을 따랐습니다"
 
 
 def matches_the_plugin() -> None:

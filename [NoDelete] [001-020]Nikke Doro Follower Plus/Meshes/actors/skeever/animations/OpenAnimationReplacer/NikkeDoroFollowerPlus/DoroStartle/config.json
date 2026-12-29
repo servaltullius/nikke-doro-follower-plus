@@ -3,6 +3,8 @@
   "description": "도로롱이 폴짝 뛰어 허리에 손을 얹습니다.",
   "priority": 2000001,
   "interruptible": true,
+  "hasCustomBlendTimeOnInterrupt": true,
+  "blendTimeOnInterrupt": 0.5,
   "conditions": [
     {
       "condition": "IsActorBase",

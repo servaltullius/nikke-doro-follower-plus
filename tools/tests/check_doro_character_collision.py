@@ -201,7 +201,7 @@ def main() -> None:
     if not (
         plan.index("if (isDoro) {\n\t\t\t\tconst auto target")
         < plan.index("if (GetsNowhere(*actor, walks && ShouldAdvance(*actor, *a_plan, a_planner->request, away))) {")
-        < plan.index("AddTask([handle = actor->GetHandle()] { TellScripts(handle); });")
+        < plan.index("AddTask([handle = actor->GetHandle()] { TellScripts(handle.get().get(), \"OnDoroBlocked\"); });")
     ):
         raise AssertionError("the scripts are not told on the main thread that Doro is blocked")
     advance = native[native.index("static bool ShouldAdvance(") : native.index("static bool GetsNowhere(")]
@@ -222,8 +222,53 @@ def main() -> None:
     ):
         raise AssertionError("the stall watch does not learn how fast Doro is able to run")
     # Nothing complains when the names differ: the event would just never arrive.
-    require(native, 'g_scripts->SendEvent(handle, "OnDoroBlocked", &arguments);', "blocked event")
+    require(native, 'TellScripts(handle.get().get(), "OnDoroBlocked");', "blocked event")
     require(controller, "Event OnDoroBlocked()", "blocked event handler")
+    require(native, '"OnDoroGameLoaded");', "loaded event")
+    require(native, "a_message->type == Message::kPostLoadGame", "loaded event trigger")
+    require(controller, "Event OnDoroGameLoaded()", "loaded event handler")
+    # The foot IK tilts Doro's body further than the body does by itself, and she catches on
+    # ledges. Only her tilt is settled. What is done with it is FootTilt's, which has its own
+    # test. She is animated out of sight too, so that is where the end of the foot IK is noticed.
+    # Neither may touch the game while its code has not been recognised.
+    feet = native[native.index("struct FootIkHook") : native.index("// What a movement planner asks")]
+    if not (
+        feet.index("auto* controller = IsDoro(a_actor) ? a_actor->GetCharController() : nullptr;")
+        < feet.index("if (!controller) {\n\t\t\t\treturn _original<Index>(a_actor);")
+        < feet.index("return _tilt.Place(\n\t\t\t\tTiltsItself(*controller),\n\t\t\t\tcontroller->pitchAngle,")
+        < feet.index("[&]() { return _original<Index>(a_actor); });")
+    ):
+        raise AssertionError("the foot IK tilts Doro too far, or another actor's tilt is changed")
+    if not (
+        feet.index("auto* controller = _installed ? a_doro->GetCharController() : nullptr;\n\t\t\tif (!controller) {\n\t\t\t\treturn;")
+        < feet.index("const float reach = onGround ? RE::bhkWorld::GetWorldScaleInverse() * a_seconds : 0.0f;")
+        < feet.index("const auto* cell = a_doro->GetParentCell();")
+        < feet.index("const auto held = _scramble.Step(")
+        < feet.index("cell && !cell->IsInteriorCell());")
+        < feet.index("_held.store(held, std::memory_order_relaxed);")
+        < feet.index("_tilt.Frame(TiltsItself(*controller), controller->pitchAngle, held);")
+    ):
+        raise AssertionError("Doro's body does not tilt by itself after the foot IK stops, or not as she tries to get on")
+    require(update, "if (IsDoro(a_actor)) {\n\t\t\t\tFootIkHook::OnFrame(a_actor, a_update.deltaTime);", "tilt chosen once per frame, for Doro alone, before her animation is sped up")
+    if not (
+        feet.index("kSettleTilt{ 0x88, 0x8E, 0x1F, 0x03, 0, 0 };")
+        < feet.index("kWritePitch{ 0xF3, 0x0F, 0x11, 0x86, 0x4C, 0x02, 0, 0 };")
+        < feet.index("kPlaceCode{ kSettleTilt, kWritePitch };")
+        < feet.index("reinterpret_cast<const std::uint8_t*>(place.address()), kPlaceSize }, kPlaceCode)) {\n\t\t\t\treturn false;")
+        < feet.index(
+            "if (!std::ranges::equal(callCode, kPassActor) || !placed || !IsReplaceable(*placed, RELOCATION_ID(42527, 43690))) {\n\t\t\t\t\treturn false;"
+        )
+        < feet.index("calls[index].replace(")
+        < feet.index("_installed = true;")
+        < feet.index("constexpr std::size_t kOffset = 0x31F;")
+    ) or feet.count("_installed = ") != 2:
+        raise AssertionError("the foot IK hook writes before checking every call")
+    require(native, "\t\tif (FootIkHook::Install()) {", "foot IK hook installation")
+    # Every replaced call takes 14 bytes of the trampoline. Running out ends the game.
+    space = int(re.search(r"SKSE::AllocTrampoline\((\d+)\);", native).group(1))
+    replaced = native.count("write_call<5>(") - 1 + native.count(", Replace<")
+    if replaced * 14 > space:
+        raise AssertionError(f"{replaced} replaced calls do not fit into {space} bytes")
     # A graph that is stopping refuses the walking direction, and the game does not send it
     # again. Without this, Doro can run after the player with its walk backward.
     start = native[native.index("struct MoveStartHook") : native.index("struct KeepOffsetHook")]

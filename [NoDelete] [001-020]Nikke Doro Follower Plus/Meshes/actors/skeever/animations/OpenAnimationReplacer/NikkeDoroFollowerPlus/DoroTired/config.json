@@ -3,6 +3,8 @@
   "description": "지친 도로롱이 엎드려 쉽니다.",
   "priority": 2000002,
   "interruptible": true,
+  "hasCustomBlendTimeOnInterrupt": true,
+  "blendTimeOnInterrupt": 0.5,
   "conditions": [
     {
       "condition": "IsActorBase",

@@ -193,14 +193,23 @@ Function StandUp(Actor player)
     HoldPosition(player)
 EndFunction
 
-Function StandDown()
-    {평소의 따라가기로 되돌린다.}
+bool Function LeaveStance()
+    {선 자세만 끝낸다. 서 있었으면 true를 돌려준다.}
     if !IsCheering()
-        return
+        return false
     endif
 
     SetMembership(DoroCheerFaction, false)
     Self.SetHeadTracking(true)
+    return true
+EndFunction
+
+Function StandDown()
+    {평소의 따라가기로 되돌린다.}
+    if !LeaveStance()
+        return
+    endif
+
     Actor me = Self as Actor
     DoroAutoTeleport followModule = me as DoroAutoTeleport
     if followModule != None
@@ -208,9 +217,14 @@ Function StandDown()
     endif
 EndFunction
 
-Function EndPoses()
-    {대기나 해산처럼 치유 검사가 멈추는 상태로 갈 때 자세를 되돌린다. 피로와 남은 휴식은 그대로 두고 시간으로 푼다.}
-    StandDown()
+Function EndPoses(bool resumesFollow)
+    {대기나 해산처럼 치유 검사가 멈추는 상태로 갈 때 자세를 되돌린다. 피로와 남은 휴식은 그대로 두고 시간으로 푼다.
+     resumesFollow가 false면 따라가기는 건드리지 않는다.}
+    if resumesFollow
+        StandDown()
+    else
+        LeaveStance()
+    endif
     SetMembership(DoroTiredFaction, false)
     HealsAfloat = false
 EndFunction

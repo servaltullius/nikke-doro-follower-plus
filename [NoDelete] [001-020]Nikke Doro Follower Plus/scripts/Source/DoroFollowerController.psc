@@ -56,6 +56,7 @@ float TeleportDueTime = 0.0
 float HealDueTime = 0.0
 float LoadRecoveryDueTime = 0.0
 float PassiveRefreshDueTime = 0.0
+bool Ticking = false
 
 float Function ClampFloat(float value, float low, float high)
     if value < low
@@ -88,12 +89,19 @@ Function ScheduleTick(float delay)
 
     UnregisterForUpdate()
     RegisterForSingleUpdate(ClampFloat(delay, 0.1, 60.0))
+    Ticking = true
 EndFunction
 
 Function StopTicking()
     {틱이 없으면 세워 둔 도로롱을 풀어 줄 곳도 없으므로 자세를 함께 끝낸다.}
     UnregisterForUpdate()
     EndHealerPoses()
+    if Ticking && HasManagedHumanFollowerState()
+        ; 다른 팔로워 시스템이 방금 데려갔다. 우리가 걸어 둔 따라가기는 패키지보다 앞서므로 남겨 두면
+        ; 그 시스템의 대기 명령이 듣지 않는다. 틱이 돌던 때 한 번만 거두어, 뒤에 그 시스템이 건 것은 지우지 않는다.
+        Self.ClearKeepOffsetFromActor()
+    endif
+    Ticking = false
 EndFunction
 
 Function ScheduleNextTick(float now)
@@ -506,7 +514,7 @@ Function ApplyCurrentMode()
     EnsureRaisedLimbs()
     if !ResolveLegacyState(false)
         ; 구 상태를 완전하게 이전하지 못했거나 다른 시스템의 일반 alias가 도로롱을
-        ; 소유하면 teammate/package와 커스텀 타이머를 모두 그대로 둔다.
+        ; 소유하면 teammate/package는 그대로 두고 커스텀 타이머만 멈춘다.
         StopTicking()
         return
     endif
@@ -550,7 +558,8 @@ Function EndHealerPoses()
     {치유 검사는 따라다닐 때만 돈다. 멈추기 전에 서 있거나 엎드린 자세를 되돌린다.}
     DoroHealer healerModule = GetHealerModule()
     if healerModule != None
-        healerModule.EndPoses()
+        ; 다른 팔로워 시스템이 데려갔으면 자세만 끝내고 따라가기를 다시 걸지 않는다.
+        healerModule.EndPoses(!HasManagedHumanFollowerState())
     endif
 EndFunction
 
@@ -799,6 +808,28 @@ Event OnDoroBlocked()
         float now = Utility.GetCurrentRealTime()
         TeleportDueTime = now + teleportModule.GetCheckInterval()
         ScheduleNextTick(now)
+    endif
+EndEvent
+
+Event OnDoroGameLoaded()
+    {DoroCollision.dll이 세이브를 불러올 때마다 보낸다. 게임은 OnInit도 OnLoad도 보내지 않는다.
+     1.1.2는 멀리 떨어진 도로롱의 타이머를 꺼 버려서, 그때 저장한 세이브에서는 아무도 틱을 다시 시작하지 않는다.
+     1.1.2의 도로롱은 플레이어의 팀원이기도 하다. 그 뒤의 판은 팀원으로 두지 않으므로 옛 상태로 보고 다시 맞춘다.}
+    if !IsActiveFollower() || HasManagedHumanFollowerState()
+        return
+    endif
+
+    ; 멀리서 기다리는 도로롱은 그대로 둔다. 플레이어가 돌아오면 OnCellAttach나 OnLoad가 맞춘다.
+    if IsWaiting() && !Self.Is3DLoaded()
+        return
+    endif
+
+    if Self.IsPlayerTeammate()
+        ApplyCurrentMode()
+    endif
+
+    if IsFollowing()
+        QueueLoadRecovery()
     endif
 EndEvent
 
