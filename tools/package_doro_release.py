@@ -8,8 +8,11 @@ import hashlib
 from pathlib import Path
 import re
 import sys
+import time
 import zipfile
 
+import doro_fomod
+import doro_japanese
 from doro_native.manifest import find_mismatches
 
 
@@ -24,6 +27,10 @@ INSTALLED_SCRIPT_DIR = MOD_ROOT / "scripts"
 PAPYRUS_BUILD_ROOT = ROOT / ".wine-papyrus" / "drive_c" / "PapyrusBuild"
 STAGED_SOURCE_DIR = PAPYRUS_BUILD_ROOT / "src"
 COMPILED_SCRIPT_DIR = PAPYRUS_BUILD_ROOT / "out"
+FOMOD_IMAGES = {
+    doro_fomod.KOREAN_IMAGE: ROOT / "tools" / "doro_fomod_ko.jpg",
+    doro_fomod.JAPANESE_IMAGE: ROOT / "tools" / "doro_fomod_ja.jpg",
+}
 
 PAPYRUS_STEMS = (
     "DoroAutoTeleport",
@@ -128,6 +135,12 @@ PACKAGE_ENTRIES = (
         for submod, clips in OAR_SUBMODS.items()
         for name in ("config.json", *(f"{clip}.hkx" for clip in clips))
     ),
+)
+
+# 언어마다 다른 파일. 나머지는 어느 언어를 골라도 같다.
+LANGUAGE_ENTRIES = (
+    "AE_StellarBlade_Doro.esp",
+    *(f"scripts/{stem}.pex" for stem in doro_japanese.SCRIPT_TEXT),
 )
 
 
@@ -235,7 +248,36 @@ def verify_native_build() -> None:
         raise RuntimeError("native Doro assets differ from the build:\n" + "\n".join(problems))
 
 
-def build_archive(output_path: Path, replace: bool = False) -> None:
+def japanese_files() -> dict[str, bytes]:
+    """한국어 완성본에서 만든 일본어판 파일. 이름은 까는 자리다."""
+    doro_japanese.check_script_sources({
+        stem: (SOURCE_DIR / f"{stem}.psc").read_text(encoding="utf-8-sig")
+        for stem in PAPYRUS_STEMS
+    })
+    files = {}
+    for name in LANGUAGE_ENTRIES:
+        data = (MOD_ROOT / name).read_bytes()
+        if name.endswith(".esp"):
+            files[name] = doro_japanese.translate_plugin(data)
+        else:
+            files[name] = doro_japanese.translate_script(Path(name).stem, data)
+    return files
+
+
+def installer_files(version: str) -> dict[str, bytes]:
+    """설치 화면과 일본어판. 모드 폴더에는 없고 ZIP에만 들어간다."""
+    return {
+        doro_fomod.CONFIG_PATH: doro_fomod.module_config(PACKAGE_ENTRIES, LANGUAGE_ENTRIES),
+        doro_fomod.INFO_PATH: doro_fomod.info(version),
+        **{name: path.read_bytes() for name, path in FOMOD_IMAGES.items()},
+        **{
+            f"{doro_fomod.JAPANESE_DIR}/{name}": data
+            for name, data in japanese_files().items()
+        },
+    }
+
+
+def build_archive(output_path: Path, version: str, replace: bool = False) -> None:
     verify_papyrus_build()
     verify_esp_build()
     verify_native_build()
@@ -254,6 +296,10 @@ def build_archive(output_path: Path, replace: bool = False) -> None:
             "Use --replace only after rebuilding and revalidating the same version."
         )
 
+    generated = installer_files(version)
+    # 같은 입력이면 같은 ZIP이 나오도록, 만들어 낸 파일의 시각도 원본인 ESP에서 가져온다.
+    generated_time = time.localtime(ESP_PATH.stat().st_mtime)[:6]
+
     partial_path = output_path.with_suffix(output_path.suffix + ".partial")
     if partial_path.exists():
         raise FileExistsError(f"partial archive already exists: {partial_path}")
@@ -267,10 +313,14 @@ def build_archive(output_path: Path, replace: bool = False) -> None:
         ) as archive:
             for relative in PACKAGE_ENTRIES:
                 archive.write(MOD_ROOT / Path(relative), arcname=relative)
+            for relative, data in generated.items():
+                entry = zipfile.ZipInfo(relative, generated_time)
+                entry.external_attr = 0o644 << 16
+                archive.writestr(entry, data, zipfile.ZIP_DEFLATED, compresslevel=9)
 
         with zipfile.ZipFile(partial_path, mode="r") as archive:
             names = archive.namelist()
-            if names != list(PACKAGE_ENTRIES):
+            if names != [*PACKAGE_ENTRIES, *generated]:
                 raise RuntimeError("release archive manifest or entry order differs")
             if archive.testzip() is not None:
                 raise RuntimeError("release archive CRC verification failed")
@@ -283,6 +333,9 @@ def build_archive(output_path: Path, replace: bool = False) -> None:
                     raise RuntimeError(
                         f"archived bytes differ from source: {relative}"
                     )
+            for relative, data in generated.items():
+                if archive.read(relative) != data:
+                    raise RuntimeError(f"archived bytes differ from the build: {relative}")
 
         partial_path.replace(output_path)
     except Exception:
@@ -306,10 +359,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     version = read_version()
     output_path = ROOT / f"Nikke Doro Follower Plus - {version}.zip"
-    build_archive(output_path, replace=args.replace)
+    build_archive(output_path, version, replace=args.replace)
 
     print(f"archive={output_path}")
-    print(f"entries={len(PACKAGE_ENTRIES)}")
+    with zipfile.ZipFile(output_path) as archive:
+        print(f"entries={len(archive.namelist())}")
     print(f"bytes={output_path.stat().st_size}")
     print(f"sha256={file_hash(output_path)}")
     return 0

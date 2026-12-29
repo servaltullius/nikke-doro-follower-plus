@@ -1,6 +1,6 @@
 # Nikke Doro Follower Plus
 
-현재 버전: **1.3.6**
+현재 버전: **1.3.7**
 
 Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다. 전용 추종·대기·해산 상태, 소지품 및 보관함 대화, 수동 전투를 유발하지 않는 passive 동작, 자동 회복과 뒤처짐 복구를 제공합니다.
 
@@ -15,6 +15,7 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 - 도로롱 전용 반복 음성
 - 원본 도로롱의 몸 비율과 동작(대기, 네발 뛰기, 회전, 놀람). 다른 스키버에는 영향이 없습니다.
 - 지형 충돌은 유지하면서 플레이어와 도로롱 사이의 이동 충돌 제거
+- 한국어와 일본어 지원. 설치할 때 고릅니다.
 
 ## 요구 사항
 
@@ -29,9 +30,10 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 
 ## 설치
 
-1. `Nikke Doro Follower Plus - 1.3.6.zip`을 MO2로 설치합니다.
-2. 모드와 `AE_StellarBlade_Doro.esp`를 활성화합니다.
-3. 화이트런의 벨레쏘어 잡화점에서 도로롱과 대화합니다.
+1. `Nikke Doro Follower Plus - 1.3.7.zip`을 MO2로 설치합니다.
+2. 설치 화면에서 게임에 나올 글자를 고릅니다. 한국어가 미리 골라져 있습니다. 日本語를 고르면 도로롱의 이름과 대화, 알림이 일본어로 나옵니다. 日本語는 일본어로 하는 게임에서 고릅니다. 한국어 글꼴에는 일본어 글자가 없어서 네모(□)로 보입니다.
+3. 모드와 `AE_StellarBlade_Doro.esp`를 활성화합니다.
+4. 화이트런의 벨레쏘어 잡화점에서 도로롱과 대화합니다.
 
 ### 도로롱의 치유
 
@@ -62,7 +64,9 @@ Skyrim Special Edition / Anniversary Edition용 도로롱 동행 모드입니다
 - `skse/DoroCollision/`: 도로롱의 캐릭터 간 충돌을 끄고, 발 맞춤이 도로롱의 손발을 끌어내리거나 몸을 지나치게 눕히지 않게 하고, 밀어도 나아가지 못하면 자세를 바꾸게 하고, 따라올 때 가는 쪽으로 몸을 돌리고 따라가기 요청을 놓치지 않게 하고, 멀어지면 빨리 달리게 하고, 막히면 스크립트에 알리는 CommonLibSSE-NG 플러그인
 - `tools/build_doro_native.py`, `tools/doro_native/`: 원본 모델과 동작으로 `EMBody.nif`와 OAR 동작(평소 35개, 치유 포즈 10개, 지친 자세 4개)을 만드는 도구
 - `tools/tests/check_doro_*.py`: 소스, ESP, 동작 파일 회귀 검사
-- `tools/package_doro_release.py`: `VERSION`에 맞춘 75파일 MO2 ZIP 생성 및 무결성 확인
+- `tools/doro_japanese.py`: 한국어 ESP와 PEX에서 화면에 나오는 글자만 바꿔 일본어판을 만드는 번역 표와 도구
+- `tools/doro_fomod.py`, `tools/doro_fomod_ko.jpg`, `tools/doro_fomod_ja.jpg`: 설치할 때 언어를 고르는 화면(FOMOD)
+- `tools/package_doro_release.py`: `VERSION`에 맞춘 83파일 MO2 ZIP 생성 및 무결성 확인
 
 `.wine-papyrus`, 외부 Papyrus/CommonLibSSE-NG 참고 소스, 임시 컴파일 결과, 과거 ZIP과 MO2의 로컬 `meta.ini`는 저장소에 포함하지 않습니다.
 
@@ -139,7 +143,7 @@ python3 tools/build_doro_native.py \
 python3 tools/package_doro_release.py --replace
 ```
 
-패키징 도구는 저장소 PSC와 컴파일 스테이징, 컴파일 출력 PEX와 설치 PEX가 모두 일치하고 컴파일 출력이 최신인지 먼저 확인합니다. ESP도 현재 빌더와 원본 `.esp.bak`보다 최신이어야 합니다. 그 다음 아래 런타임 파일만 포함하고, ZIP 안의 모든 파일이 현재 모드 폴더와 바이트 단위로 같은지 확인합니다.
+패키징 도구는 저장소 PSC와 컴파일 스테이징, 컴파일 출력 PEX와 설치 PEX가 모두 일치하고 컴파일 출력이 최신인지 먼저 확인합니다. ESP도 현재 빌더와 원본 `.esp.bak`보다 최신이어야 합니다. 그 다음 아래 런타임 파일 75개를 ZIP의 맨 위에 넣고, 모두 현재 모드 폴더와 바이트 단위로 같은지 확인합니다.
 
 - `AE_StellarBlade_Doro.esp`
 - `scripts/Doro*.pex` 11개
@@ -150,6 +154,8 @@ python3 tools/package_doro_release.py --replace
 - `Textures/SB_Doro/CH_NPC_Dororog_A.dds`
 - `SKSE/Plugins/DoroCollision.dll`
 - `Meshes/actors/skeever/animations/OpenAnimationReplacer/NikkeDoroFollowerPlus/`의 설정 5개와 동작 49개
+
+여기에 설치 화면 파일 4개(`fomod/`)와 일본어판 파일 4개(`Japanese/`)를 더합니다. 일본어판은 저장소에 두지 않고, 패키징할 때마다 한국어 ESP 1개와 PEX 3개에서 만듭니다. 화면에 나오는 한글을 새로 쓰거나 고치면 `tools/doro_japanese.py`의 번역 표도 고쳐야 합니다. 번역이 빠지거나 남으면 패키징이 멈춥니다. 언어는 게임 설정으로 고르지 않습니다. 한국어 패치 가운데에는 `sLanguage=JAPANESE`인 게임에 한글을 넣는 것이 있어서, 설정만으로는 화면의 언어를 알 수 없습니다.
 
 ESP의 `HEDR` 버전은 플러그인 파일 형식 값이며 모드 버전이 아닙니다. 배포 버전의 권위는 `VERSION`, Git 태그와 ZIP 파일명입니다.
 
@@ -167,4 +173,4 @@ ESP의 `HEDR` 버전은 플러그인 파일 형식 값이며 모드 버전이 �
 - [바닐라 영입 버그 수정판](https://arca.live/b/tullius/157782922)
 - [도로롱 동물동료 수정판 1.1.2](https://arca.live/b/tullius/166645874)
 
-1.2.0부터 몸과 동작은 스텔라 블레이드의 도로롱(`CH_NPC_Dororong`) 원본 자료로 만듭니다. 원본 자료는 저장소에 넣지 않습니다.
+1.2.0부터 몸과 동작은 스텔라 블레이드의 도로롱(`CH_NPC_Dororong`) 원본 자료로 만듭니다. 원본 자료는 툴리우스 채널의 [Stellar blade Doro Resource](https://arca.live/b/tullius/193005198)에서 받았습니다. 리소스 감사합니다. 원본 자료는 저장소에 넣지 않습니다.
