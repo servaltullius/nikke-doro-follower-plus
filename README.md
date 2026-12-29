@@ -112,6 +112,12 @@ cp skse/DoroCollision/build/DoroCollision.dll \
   "[NoDelete] [001-020]Nikke Doro Follower Plus/SKSE/Plugins/"
 ```
 
+PapyrusCompiler와 C++ 컴파일러는 결과 파일에 PC의 사용자 이름을 남깁니다. PEX나 DLL을 새로 만들었으면 반영한 뒤에 지웁니다. 이름이 남아 있으면 검사와 패키징이 멈춥니다.
+
+```bash
+python3 tools/scrub_doro_build.py
+```
+
 `rebuild_doro_esp.py`는 저장소 상대경로를 사용하며, 원본 `AE_StellarBlade_Doro.esp.bak`은 변경하지 않습니다.
 
 몸 메시와 동작은 원본 자료가 있을 때만 다시 만듭니다. numpy가 필요하고, 원본 모델과 바닐라 스키버 파일, PyNifly는 저장소에 포함하지 않습니다.

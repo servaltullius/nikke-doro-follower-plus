@@ -13,6 +13,7 @@ import zipfile
 
 import doro_fomod
 import doro_japanese
+import scrub_doro_build
 from doro_native.manifest import find_mismatches
 
 
@@ -248,6 +249,18 @@ def verify_native_build() -> None:
         raise RuntimeError("native Doro assets differ from the build:\n" + "\n".join(problems))
 
 
+def verify_no_user_name() -> None:
+    named = [
+        path.name
+        for path in scrub_doro_build.build_outputs(MOD_ROOT)
+        if scrub_doro_build.scrub(path.name, path.read_bytes()) != path.read_bytes()
+    ]
+    if named:
+        raise RuntimeError(
+            "built files still name their builder; run tools/scrub_doro_build.py: " + ", ".join(named)
+        )
+
+
 def japanese_files() -> dict[str, bytes]:
     """한국어 완성본에서 만든 일본어판 파일. 이름은 까는 자리다."""
     doro_japanese.check_script_sources({
@@ -281,6 +294,7 @@ def build_archive(output_path: Path, version: str, replace: bool = False) -> Non
     verify_papyrus_build()
     verify_esp_build()
     verify_native_build()
+    verify_no_user_name()
 
     missing = [
         relative
